@@ -7,159 +7,114 @@ import UniformTypeIdentifiers
 // SIBLING CLIENT: the web dashboard (dashboard/web/app.js) renders the SAME summary
 // JSON — a user-facing change here usually belongs there too (docs/clients-web-and-ios.md).
 
-// The home's unified "today": last night's sleep and that day's activity as ONE unit,
-// each region tappable to open its own detail (sleep → SleepDetail, activity →
-// ActivityDetail). Mirrors the web dashboard's day card. Previous days live behind
-// "show all days" (AllDaysView → DayDetailView, which shows the same pairing).
+// Sleep and Activity are reports for the same day. History opens the same detail.
 struct TodayCard: View {
     let s: Summary
     let day: String
     let onSleep: () -> Void
     let onActivity: () -> Void
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // night — tap for the hypnogram + breakdown + that night's vitals
-            if let n = s.night(forDay: day) {
-                Button(action: onSleep) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            ObsTag("sleep", icon: "moon.fill")
-                            Spacer()
-                            Text(n.in_bed_h.map { String(format: "%.1fh", $0) } ?? "–")
-                                .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                            Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
-                        }
-                        Text("\(n.start ?? "–") → \(n.end ?? "–")")
-                            .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-                        if n.hasHypnogram { Hypnogram(stages: n.hypnogram!, height: 28) }
-                        else if let e = n.efficiency {
-                            Text("efficiency \(Int(e))%").font(Obs.mono(12))
-                                .foregroundStyle(e >= 85 ? Obs.good : (e < 75 ? Obs.bad : Obs.ink2))
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-
-                Rectangle().fill(Obs.trace.opacity(0.4)).frame(height: 0.5)
-                    .padding(.vertical, 16)
-            }
-
-            // activity — tap for the movement ridge + steps/kcal + this day's workouts
-            Button(action: onActivity) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        ObsTag("activity", icon: "figure.walk")
-                        Spacer()
-                        if let st = s.activity_daily[day] {
-                            Text("\(Int(st.steps ?? 0)) steps").font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                            Text("· \(Int(st.active_kcal ?? 0)) kcal").font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                        }
-                        Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
-                    }
-                    MovementRidge(profile: s.activity_profile[day] ?? [], color: Obs.chart)
-                    ForEach(Array(s.workoutsOn(day).prefix(2))) { w in
-                        SessionRow(label: w.label, durationMin: w.durationMin, startHM: w.startHM)
+        MetricGrid {
+            if let night = s.night(forDay: day) {
+                let asleep = night.stagingComplete ? Sleep.metrics(night.analysisStages, inBedS: night.durationS)?.asleepMin : nil
+                let hours = asleep.map { $0 / 60 } ?? night.in_bed_h
+                let value = hours.map { $0.formatted(.number.precision(.fractionLength(1))) }
+                let title = asleep == nil ? "Sleep · Time in bed" : "Sleep · Time asleep"
+                let detail = asleep == nil ? "Time in bed" : "Time asleep"
+                summaryTile(title: "Sleep", icon: "moon.stars.fill", tint: Obs.sleep,
+                            label: title, value: value, unit: "h", detail: detail, action: onSleep) {
+                    if let stages = night.hypnogram, night.hasHypnogram {
+                        Hypnogram(stages: stages, height: 24).accessibilityHidden(true)
                     }
                 }
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }
+            let stats = s.activity_daily[day]
+            let steps = MetricReading.count(stats?.steps)
+            let energy = MetricReading.count(stats?.active_kcal)
+            let movement = s.activity_profile[day] ?? []
+            summaryTile(title: "Activity", icon: "figure.walk", tint: Obs.activity,
+                        label: "Activity · Steps", value: steps, unit: "steps",
+                        detail: energy.map { "\($0) active kcal" }, action: onActivity) {
+                if movement.count > 1 {
+                    MovementRidge(profile: movement, color: Obs.activity).accessibilityHidden(true)
+                }
+            }
         }
-        .obsCard()
+    }
+
+    private func summaryTile<Chart: View>(title: String, icon: String, tint: Color, label: String,
+                                          value: String?, unit: String, detail: String?, action: @escaping () -> Void,
+                                          @ViewBuilder chart: () -> Chart) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                MetricCardHeader(title: title, icon: icon, tint: tint)
+                MetricReading(value: value, unit: unit)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(Obs.ink2) }
+                chart()
+            }
+            .frame(maxWidth: .infinity, minHeight: 76, alignment: .topLeading)
+            .obsCard()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue([MetricReading.spoken(value, unit: unit), detail].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Opens the day report")
     }
 }
 
-// "show all days" → a page listing every day; tap one for its full report.
 struct AllDaysView: View {
     let s: Summary
     @Environment(\.dayAnalysis) private var analysis
     @Environment(\.dismiss) private var dismiss
 
-    private static let ymd: DateFormatter = {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f
-    }()
-    private static let month: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "MMMM yyyy"; return f
-    }()
-    private static let weekday: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "EEE"; return f
-    }()
-    private static let number: NumberFormatter = { let f = NumberFormatter(); f.numberStyle = .decimal; return f }()
-
-    /// Days grouped by month, newest first, keeping the summary's own order.
+    /// Keep the summary's day order and group adjacent days by month.
     private func groups(_ days: [String]) -> [(title: String, days: [String])] {
-        var out: [(String, [String])] = []
+        var out: [(title: String, days: [String])] = []
         for day in days {
-            let title = Self.ymd.date(from: day).map { Self.month.string(from: $0) } ?? "undated"
-            if let last = out.last, last.0 == title { out[out.count - 1].1.append(day) }
+            let title = ReportDate.month(day) ?? "Unknown date"
+            if out.last?.title == title { out[out.count - 1].days.append(day) }
             else { out.append((title, [day])) }
         }
-        return out.map { (title: $0.0, days: $0.1) }
+        return out
     }
 
     var body: some View {
         let s = analysis?.summary ?? s
         NavigationStack {
-            ZStack {
-                Obs.canvas.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(groups(s.days), id: \.title) { group in
-                            Text(group.title.uppercased()).font(Obs.mono(10, .medium)).tracking(1.4)
-                                .foregroundStyle(Obs.muted)
-                                .padding(.top, 22).padding(.bottom, 8)
-                            ForEach(group.days, id: \.self) { day in
-                                NavigationLink { DayReportView(s: s, day: day, tab: .sleep) } label: { row(s, day) }
-                                    .buttonStyle(.plain)
-                                if day != group.days.last { Rectangle().fill(Obs.rule).frame(height: 1) }
+            List {
+                ForEach(groups(s.days), id: \.title) { group in
+                    Section(group.title) {
+                        ForEach(group.days, id: \.self) { day in
+                            NavigationLink {
+                                DayReportView(s: s, day: day, tab: .sleep)
+                            } label: {
+                                let timeInBed = s.night(forDay: day)?.in_bed_h
+                                let steps = MetricReading.count(s.activity_daily[day]?.steps)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(ReportDate.label(day)).font(.headline)
+                                    if let timeInBed {
+                                        Label("\(timeInBed.formatted(.number.precision(.fractionLength(1)))) hours in bed",
+                                              systemImage: "moon").font(.subheadline).foregroundStyle(Obs.ink2)
+                                    }
+                                    if let steps {
+                                        Label("\(steps) steps", systemImage: "figure.walk")
+                                            .font(.subheadline).foregroundStyle(Obs.ink2)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                                .accessibilityElement(children: .combine)
                             }
                         }
                     }
-                    .padding(.horizontal, 24).padding(.bottom, 24)
                 }
             }
-            .navigationTitle("All days")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+            .listStyle(.insetGrouped)
+            .navigationTitle("All Days")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
-    }
-
-    @ViewBuilder private func row(_ s: Summary, _ day: String) -> some View {
-        let date = Self.ymd.date(from: day)
-        let night = s.night(forDay: day)
-        let stat = s.activity_daily[day]
-        HStack(spacing: 12) {
-            // weekday over day-of-month, a fixed column so the rows line up
-            VStack(alignment: .leading, spacing: 1) {
-                Text(date.map { Self.weekday.string(from: $0).lowercased() } ?? "")
-                    .font(Obs.mono(9)).tracking(0.8).foregroundStyle(Obs.muted)
-                Text(String(day.suffix(2))).font(Obs.mono(17, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
-            }
-            .frame(width: 36, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(night?.in_bed_h.map { String(format: "%.1fh", $0) } ?? "–")
-                        .font(Obs.mono(12, .medium)).foregroundStyle(night == nil ? Obs.muted : Obs.ink)
-                    if let st = stat, let steps = st.steps {
-                        Text("·").foregroundStyle(Obs.trace)
-                        Text("\(Self.number.string(from: NSNumber(value: Int(steps))) ?? "0") steps")
-                            .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-                    }
-                    if let st = stat, let kcal = st.active_kcal, kcal > 0 {
-                        Text("·").foregroundStyle(Obs.trace)
-                        Text("\(Int(kcal)) kcal").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-                    }
-                }
-                if let n = night, n.hasHypnogram {
-                    Hypnogram(stages: n.hypnogram!, height: 12)
-                } else if let n = night, let start = n.start, let end = n.end {
-                    Text("\(start) → \(end)").font(Obs.mono(10)).foregroundStyle(Obs.muted)
-                }
-            }
-            Spacer(minLength: 4)
-            Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
-        }
-        .padding(.vertical, 11)
-        .contentShape(Rectangle())
     }
 }
 
@@ -219,25 +174,24 @@ struct SyncView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    header
-                    if ring.connectionIssue != nil { syncStatus }
-                    else { preparation }
-                    if !ring.busy { pairingKey }
+            Form {
+                Section {
                     connection
-                    support
-                    BuildStamp()
+                    if !ring.busy { pairingKey }
+                } header: {
+                    Text("Connection")
                 }
-                .frame(maxWidth: 520)
-                .padding(.horizontal, 24)
-                .padding(.top, 20)
-                .padding(.bottom, 32)
-                .frame(maxWidth: .infinity)
+                if ring.connectionIssue == nil {
+                    Section {
+                        DisclosureGroup("Connection tips") { preparation }
+                    }
+                }
+                support
+                Section { BuildStamp() }
             }
+            .formStyle(.grouped)
             .scrollDismissesKeyboard(.interactively)
-            .background(Obs.canvas)
-            .navigationTitle("Your ring")
+            .navigationTitle("Your Ring")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -287,12 +241,6 @@ struct SyncView: View {
         .presentationDragIndicator(.visible)
     }
 
-    private var header: some View {
-        Text("Pair your ring")
-            .font(Obs.heading(28))
-            .foregroundStyle(Obs.ink)
-    }
-
     private var preparation: some View {
         VStack(alignment: .leading, spacing: 12) {
             setupRow(icon: "bolt", title: "Put the ring on its charger, next to this iPhone", detail: nil)
@@ -336,14 +284,10 @@ struct SyncView: View {
                     Image(systemName: showKey ? "eye.slash" : "eye")
                         .frame(width: 44, height: 44)
                 }
+                .buttonStyle(.borderless)
                 .accessibilityLabel(showKey ? "Hide pairing key" : "Show pairing key")
             }
             .foregroundStyle(Obs.ink)
-            .padding(.leading, 14)
-            .padding(.trailing, 4)
-            .padding(.vertical, 4)
-            .background(Obs.rule.opacity(0.25), in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(keyFocused ? Obs.muted : Obs.rule))
             if !key.isEmpty && !validKey {
                 Text("Use all 32 characters: numbers 0–9 and letters A–F.")
                     .font(.footnote)
@@ -399,13 +343,12 @@ struct SyncView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .obsCard(padding: 16)
         }
     }
 
     private var connection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if ring.connectionIssue == nil { syncStatus }
+            syncStatus
             if ring.busy {
                 Button { ring.pause() } label: {
                     Label("Pause sync", systemImage: "pause")
@@ -436,85 +379,55 @@ struct SyncView: View {
         }
     }
 
-    // Help & diagnostics: one quiet card of grouped rows instead of nested disclosures.
-    // Everyday actions first, the technical transcript one tap deeper, destructive last.
-    private var support: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Help & diagnostics")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(Obs.ink)
-                Spacer()
-                Text(appVersion).font(Obs.mono(11)).foregroundStyle(Obs.muted)
+    @ViewBuilder private var support: some View {
+        Section("Help & Diagnostics") {
+            Button {
+                Task { if let url = await ring.exportRawDatabase() { diagnosticFile = url } }
+            } label: {
+                SupportRowLabel(icon: "arrow.down.doc", title: "Export data",
+                                detail: ring.exportStatus ?? "One file with every synced event")
             }
-            VStack(spacing: 0) {
-                SupportRow(icon: "arrow.down.doc", title: "Export data",
-                           detail: ring.exportStatus ?? "One file with every synced event",
-                           disabled: ring.busy || ring.exportStatus != nil) {
-                    Task { if let url = await ring.exportRawDatabase() { diagnosticFile = url } }
-                }
-                SupportDivider()
-                NavigationLink {
-                    ResearchExportView()
-                } label: {
-                    SupportRowLabel(icon: "tablecells", title: "Research export",
-                                    detail: "Every heart beat and movement as CSV", trailing: "chevron.right")
-                }
-                .buttonStyle(.plain)
-                SupportDivider()
-                SupportRow(icon: "arrow.up.doc", title: "Restore from a backup",
-                           detail: restoreNote ?? "Replaces what this iPhone holds",
-                           disabled: ring.busy) { showRestorePicker = true }
-                SupportDivider()
-                NavigationLink {
-                    RawDataView()
-                } label: {
-                    SupportRowLabel(icon: "waveform.path.ecg", title: "Raw data & charts",
-                                    detail: "Every event the ring sent", trailing: "chevron.right")
-                }
-                .buttonStyle(.plain)
-                SupportDivider()
-                NavigationLink {
-                    TechnicalReportsView(clockReport: $clockReport,
-                                         checkDisabled: ring.busy,
-                                         onCheck: { Task { await ring.checkDatabase() } },
-                                         onShare: {
-                                             Task {
-                                                 let url = await Task.detached { DiagStore.shared.exportFile() }.value
-                                                 if let url { diagnosticFile = url }
-                                             }
-                                         })
-                } label: {
-                    SupportRowLabel(icon: "doc.text.magnifyingglass", title: "Technical reports",
-                                    detail: technicalSummary, trailing: "chevron.right")
-                }
-                .buttonStyle(.plain)
-            }
-            .obsCard(padding: 0)
+            .disabled(ring.busy || ring.exportStatus != nil)
 
-            VStack(spacing: 0) {
-                SupportRow(icon: "trash", title: "Reset local sync data",
-                           detail: "The next sync fetches it again",
-                           tint: Obs.alert, disabled: ring.busy) { confirmReset = true }
-                SupportDivider()
-                SupportRow(icon: "exclamationmark.triangle", title: "Factory-reset the ring",
-                           detail: ring.knownSerial == nil
-                               ? "Available after the first sync"
-                               : "Wipes the ring. Pair it again afterwards",
-                           tint: Obs.alert,
-                           disabled: ring.busy || ring.knownSerial == nil || !validKey) { confirmWipeRing = true }
+            Button { showRestorePicker = true } label: {
+                SupportRowLabel(icon: "arrow.up.doc", title: "Restore from a backup",
+                                detail: restoreNote ?? "Replaces what this iPhone holds")
             }
-            .background(Obs.alert.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Obs.alert.opacity(0.18)))
+            .disabled(ring.busy)
+
+            NavigationLink { ResearchExportView() } label: {
+                SupportRowLabel(icon: "tablecells", title: "Research export",
+                                detail: "Heartbeats and movement as CSV")
+            }
+            NavigationLink { RawDataView() } label: {
+                SupportRowLabel(icon: "waveform.path.ecg", title: "Raw data & charts",
+                                detail: "Every event the ring sent")
+            }
+            NavigationLink {
+                TechnicalReportsView(clockReport: $clockReport,
+                                     checkDisabled: ring.busy,
+                                     onCheck: { Task { await ring.checkDatabase() } },
+                                     onShare: {
+                                         Task {
+                                             let url = await Task.detached { DiagStore.shared.exportFile() }.value
+                                             if let url { diagnosticFile = url }
+                                         }
+                                     })
+            } label: {
+                SupportRowLabel(icon: "doc.text.magnifyingglass", title: "Technical reports",
+                                detail: technicalSummary)
+            }
         }
-    }
-
-    private var appVersion: String {
-        // The plain swiftc simulator build ships Info.plist with unexpanded $(…) values.
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? ""
-        let build = info?["CFBundleVersion"] as? String ?? ""
-        guard !short.isEmpty, !short.contains("$(") else { return "" }
-        return build.isEmpty || build.contains("$(") ? "v\(short)" : "v\(short) (\(build))"
+        Section("Reset") {
+            Button(role: .destructive) { confirmReset = true } label: {
+                Label("Reset local sync data", systemImage: "trash")
+            }
+            .disabled(ring.busy)
+            Button(role: .destructive) { confirmWipeRing = true } label: {
+                Label("Factory-reset the ring", systemImage: "exclamationmark.triangle")
+            }
+            .disabled(ring.busy || ring.knownSerial == nil || !validKey)
+        }
     }
 
     private var technicalSummary: String {
@@ -526,60 +439,25 @@ struct SyncView: View {
     }
 }
 
-/// One tappable row of the Help & diagnostics card.
-private struct SupportRow: View {
-    let icon: String
-    let title: String
-    let detail: String
-    var tint: Color = Obs.ink
-    var disabled = false
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            SupportRowLabel(icon: icon, title: title, detail: detail, tint: tint, trailing: nil)
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
-    }
-}
-
 private struct SupportRowLabel: View {
     let icon: String
     let title: String
     let detail: String
-    var tint: Color = Obs.ink
-    let trailing: String?
+
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(tint == Obs.ink ? Obs.ink2 : tint)
-                .frame(width: 32, height: 32)
-                .background(Obs.paper.opacity(0.85), in: Circle())
-                .accessibilityHidden(true)
+        Label {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(tint)
-                Text(detail).font(.footnote).foregroundStyle(Obs.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.body).foregroundStyle(Obs.ink)
+                Text(detail).font(.footnote).foregroundStyle(Obs.ink2)
             }
-            Spacer(minLength: 8)
-            if let trailing {
-                Image(systemName: trailing).font(.system(size: 12, weight: .semibold)).foregroundStyle(Obs.trace)
-            }
+            .padding(.vertical, 4)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(Obs.accent).accessibilityHidden(true)
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .frame(minHeight: 56)
-        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
-private struct SupportDivider: View {
-    var body: some View { Rectangle().fill(Obs.rule).frame(height: 0.6).padding(.leading, 60) }
-}
-
-/// The technical transcript on its own page: ring clock anchors, recorded incidents,
-/// previous sessions and the live log, each with a copy action.
 private struct TechnicalReportsView: View {
     @Binding var clockReport: String?
     var checkDisabled: Bool = false
@@ -688,7 +566,7 @@ private struct TechnicalReportsView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Obs.canvas)
-        .navigationTitle("Technical reports")
+        .navigationTitle("Technical Reports")
         .navigationBarTitleDisplayMode(.inline)
         .task { if clockReport == nil { clockReport = await Task.detached { ClockReport.text() }.value } }
     }
@@ -765,9 +643,6 @@ private struct SyncIndicatorButton: View {
                 .foregroundStyle(ring.busy ? Obs.accent : (ring.wasRecentlySynced ? Obs.good : Obs.ink2))
                 .rotationEffect(.degrees(rotation))
         }
-        .glassButton()
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
         .accessibilityLabel(ring.busy ? "Ring sync in progress" : "Ring sync and diagnostics")
         .accessibilityHint("Opens sync status, logs, and manual controls")
         .onAppear(perform: updateAnimation)
@@ -814,9 +689,6 @@ struct RootView: View {
     @State private var reloadPending = false
     @StateObject private var ring = RingSync.shared
     @StateObject private var modelProgress = ModelProgress()
-    private func f(_ v: Double?, _ fallback: String = "–") -> String {
-        v.map { "\(Int($0))" } ?? fallback
-    }
     private func relAge(_ diff: Double) -> String {
         let a = abs((diff * 10).rounded() / 10)
         if diff < -0.05 { return "\(a) yr younger" }
@@ -827,16 +699,9 @@ struct RootView: View {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
-    private func displayedDayLabel(_ day: String, now: Date = Date()) -> String {
-        if day == localDay(now) { return "today" }
-        if let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now),
-           day == localDay(yesterday) { return "yesterday" }
-        return day
-    }
-    private func latestLabel(date: String?, time: String? = nil) -> String {
-        let day = date.map { String($0.suffix(5)) }
-        let stamp = [day, time].compactMap { $0 }.joined(separator: " · ")
-        return stamp.isEmpty ? "latest sync" : "latest · \(stamp)"
+    private func latestLabel(date: String?, time: String? = nil) -> String? {
+        let parts = [date.map { ReportDate.label($0) }, time].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func openPendingActivityReport() {
@@ -847,18 +712,29 @@ struct RootView: View {
     }
 
     var body: some View {
-        ZStack {
-            Obs.canvas.ignoresSafeArea()
-            if let s {
-                content(s)
-            } else {
-                VStack(spacing: 14) {
-                    ProgressView().tint(Obs.ink)
-                    Text("Loading your data…").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+        NavigationStack {
+            Group {
+                if let s { content(s) }
+                else {
+                    ProgressView("Loading your data…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Obs.canvas)
                 }
             }
+            .navigationTitle("Open Oura")
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    SyncIndicatorButton(ring: ring) { showSync = true }
+                    Button { showProfile = true } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                    .accessibilityIdentifier("overview-settings")
+                }
+            }
+            .navigationDestination(item: $report) { sel in
+                if let s { DayReportView(s: s, day: sel.day, tab: sel.sleep ? .sleep : .activity) }
+            }
         }
-        .fullScreenCover(item: $report) { sel in if let s { DayReportView(s: s, day: sel.day, tab: sel.sleep ? .sleep : .activity) } }
         .onOpenURL { url in
             guard url.scheme == "openoura", url.host == "activity" else { return }
             pendingActivityDay = url.lastPathComponent
@@ -927,6 +803,9 @@ struct RootView: View {
     }
 
     private func requestAutomaticSync() {
+        #if DEBUG && targetEnvironment(simulator)
+        guard !CommandLine.arguments.contains("-uiReview") else { return }
+        #endif
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         guard !automaticSyncRequested else { return }
         automaticSyncRequested = true
@@ -1054,192 +933,200 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder private func content(_ s: Summary) -> some View {
-        let latestTemp = s.nights.first { $0.skin_temp != nil }
-        let latestOxygen = s.nights.first { $0.spo2_mean != nil }
-        let recentTemperatures = s.nights.compactMap(\.skin_temp).prefix(14).reversed().map(ImperialUnits.fahrenheit)
-        let recentOxygen = Array(s.nights.compactMap(\.spo2_mean).prefix(14).reversed())
-        let latestHR = s.vitals.hr
+    private func content(_ s: Summary) -> some View {
         ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    HStack(spacing: 10) {
-                        Text("Open Oura").font(Obs.heading(28)).foregroundStyle(Obs.ink)
-                        Spacer()
-                        Button { showProfile = true } label: {
-                            Image(systemName: "person.crop.circle")
-                                .font(.system(size: 17, weight: .medium)).foregroundStyle(Obs.ink2)
-                        }
-                        .glassButton()
-                        .buttonBorderShape(.circle)
-                        .controlSize(.large)
-                        .accessibilityLabel("Profile")
-                        SyncIndicatorButton(ring: ring) { showSync = true }
+            VStack(alignment: .leading, spacing: 24) {
+                syncSummary(s.device)
+                if let error = s.error {
+                    ContentUnavailableView {
+                        Label("No ring data", systemImage: "waveform.path")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("Open Ring Sync") { showSync = true }.buttonStyle(.bordered)
                     }
-
-                    if let err = s.error {
-                        ObsTag("no data"); Text(err).font(Obs.mono(13)).foregroundStyle(Obs.bad)
-                    } else {
-                        // digest headline
-                        if let d = s.digest {
-                            Text(d).font(Obs.prose(16, .regular)).foregroundStyle(Obs.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        // today — last night's sleep + that day's activity as one unit, the
-                        // hero of the home; tap the sleep or the activity region for its report.
-                        if let day = s.days.first {
-                            HStack(spacing: 9) {
-                                ObsTag(displayedDayLabel(day), icon: "sun.max.fill")
-                                    .fixedSize()
-                                if displayedDayLabel(day) != day {
-                                    Text(String(day.suffix(5))).font(Obs.mono(11)).foregroundStyle(Obs.muted)
-                                }
-                                if ring.busy || isRefreshingSummary {
-                                    ProgressView().controlSize(.mini).scaleEffect(0.68).tint(Obs.ink)
-                                    // one line next to the tag: short labels, no wrapping
-                                    Text((ring.busy ? "Syncing ring" : (modelProgress.label ?? "Analyzing saved data")).lowercased()).font(Obs.mono(9, .medium))
-                                        .tracking(0.6).foregroundStyle(Obs.ink2)
-                                        .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.tail)
-                                }
-                            }
-                            .animation(.easeInOut(duration: 0.2), value: ring.busy || isRefreshingSummary)
+                } else {
+                    if let day = s.days.first {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(day == localDay() ? "Today" : ReportDate.label(day))
+                                .font(.title2.bold())
+                                .accessibilityAddTraits(.isHeader)
                             TodayCard(s: s, day: day,
                                       onSleep: { report = ReportSel(day: day, sleep: true) },
                                       onActivity: { report = ReportSel(day: day, sleep: false) })
                         }
-
-                        // vitals
-                        ObsRule()
-                        ObsTag("vitals", icon: "waveform.path.ecg")
-                        HStack(alignment: .top, spacing: 16) {
-                            VitalCell(tag: "nightly hrv", value: f(s.vitals.hrv.latest), unit: "ms",
-                                      delta: s.vitals.hrv.delta_pct, series: s.vitals.hrv.series,
-                                      baseline: s.vitals.hrv.baseline,
-                                      action: { vital = .hrv })
-                            VitalCell(tag: "heart rate",
-                                      value: f(latestHR?.latest ?? s.vitals.rhr.latest), unit: "bpm",
-                                      series: s.vitals.rhr.series,
-                                      baseline: s.vitals.rhr.baseline,
-                                      deltaGoodWhenPositive: false,
-                                      detail: latestHR.map { latestLabel(date: $0.date, time: $0.hm) }
-                                          ?? "nightly minimum",
-                                      action: { vital = .heartRate })
-                        }
-                        .obsCard(padding: 12)
-                        HStack(alignment: .top, spacing: 16) {
-                            VitalCell(tag: "skin temp",
-                                      value: latestTemp?.skin_temp.map { String(format: "%.1f", ImperialUnits.fahrenheit($0)) } ?? "–",
-                                      unit: VitalKind.temp.unit,
-                                      series: recentTemperatures,
-                                      detail: latestTemp.map { latestLabel(date: s.wakeYmd($0)) },
-                                      action: { vital = .temp })
-                            VitalCell(tag: "blood o₂", value: f(latestOxygen?.spo2_mean), unit: "%",
-                                      series: recentOxygen,
-                                      detail: latestOxygen.map { latestLabel(date: s.wakeYmd($0)) },
-                                      action: { vital = .oxygen })
-                        }
-                        .obsCard(padding: 12)
-
-                        if let debt = s.sleepDebt {
-                            ObsRule()
-                            SleepDebtCard(debt: debt) { showSleepDebt = true }
-                        }
-
-                        // Torch build: Oura's own illness model. Otherwise the shared
-                        // core's baseline comparison over the same four biomarkers.
-                        if let radar = s.symptomRadar, radar.available {
-                            ObsRule()
-                            IllnessCard(illness: radar)
-                        }
-
-                        // Cardiovascular estimates belong together: vascular age/PWV
-                        // from raw PPG plus the demographic VO₂max estimate.
-                        if s.cardio?.vascular_age != nil || s.fitness?.vo2max != nil {
-                            ObsRule()
-                            ObsTag("cardiovascular", icon: "heart.fill")
-                            VStack(spacing: 12) {
-                                if let cv = s.cardio, let va = cv.vascular_age {
-                                    ObsStat(label: "vascular age", value: String(format: "%.1f yr", va))
-                                    if let ca = cv.chronological_age { ObsStat(label: "vs your age", value: relAge(va - ca)) }
-                                    if let pwv = cv.pwv_ms {
-                                        ObsStat(label: "pulse-wave velocity", value: String(format: "%.2f ft/s", ImperialUnits.feet(pwv)))
-                                    }
-                                    if let seg = cv.segments { ObsStat(label: "segments analysed", value: "\(seg)") }
-                                }
-                                if let vo = s.fitness?.vo2max {
-                                    ObsStat(label: "vo₂max estimate", value: String(format: "%.1f ml/kg/min", vo))
-                                }
-                            }
-                        }
-
-                        // browse every day → per-day detail (sleep + activity)
-                        if !s.days.isEmpty {
-                            ObsRule()
-                            Button { showAllDays = true } label: {
-                                HStack {
-                                    ObsTag("all days", icon: "calendar")
-                                    Text("\(s.days.count)").font(Obs.mono(11)).foregroundStyle(Obs.muted)
-                                    Spacer()
-                                    Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-
-                        // nights the shared brain withheld because the ring clock could not
-                        // be resolved unambiguously (missing anchor, accelerated counter, or
-                        // multi-reboot stall)
-                        if let warnings = s.clock?.warnings, !warnings.isEmpty {
-                            ObsTag("ring clock", icon: "clock.badge.exclamationmark")
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(warnings, id: \.self) { w in
-                                    Text("• \(w)").font(Obs.mono(11)).foregroundStyle(Obs.bad)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-
-                        // on-device model failures (empty unless a torch model genuinely
-                        // failed — a missing bundle or an inference error, not just no data)
-                        if !s.modelErrors.isEmpty {
-                            ObsTag("on-device models", icon: "exclamationmark.triangle")
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(s.modelErrors, id: \.self) { e in
-                                    Text("• \(e)").font(Obs.mono(11)).foregroundStyle(Obs.bad)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-
-                        // device & data health
-                        ObsRule()
-                        ObsTag("device", icon: "cpu")
-                        VStack(spacing: 10) {
-                            ObsStat(label: "serial", value: s.device?.serial ?? "–")
-                            ObsStat(label: "firmware", value: s.device?.firmware ?? "–")
-                            ObsStat(label: "battery",
-                                    value: s.device?.battery_pct.map { pct in
-                                        if let rec = s.device?.battery_recorded {
-                                            return "\(pct)% (\(rec))"
-                                        }
-                                        return "\(pct)%"
-                                    } ?? "–",
-                                    accent: (s.device?.battery_pct ?? 100) < 20 ? Obs.bad : Obs.ink)
-                            if let raw = s.device?.raw_events ?? s.device?.total_events {
-                                ObsStat(label: "events",
-                                        value: s.device?.decoded_events.map { "\(raw) raw · \($0) decoded" } ?? "\(raw)")
-                            }
-                            ObsStat(label: "synced",
-                                    value: s.device.flatMap { d in d.synced.map { "\($0) \(d.synced_hm ?? "")" } } ?? "–")
-                        }
-                        BuildStamp(prefix: s.device?.days_of_data.map { span in
-                            let obs = s.device?.observed_days.map { " (\($0) observed)" } ?? ""
-                            return "\(String(format: "%.0f", span)) days\(obs) · \(s.device?.nights ?? s.nights.count) nights"
-                        })
                     }
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Rule("Latest Readings")
+                        overviewVitals(s)
+                    }
+
+                    if !s.days.isEmpty {
+                        Button { showAllDays = true } label: {
+                            MetricCardHeader(title: "All Days", icon: "calendar", tint: Obs.accent)
+                                .frame(maxWidth: .infinity, minHeight: 20)
+                                .obsCard()
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    overviewInsights(s)
+
+                    if let warnings = s.clock?.warnings, !warnings.isEmpty {
+                        overviewNotes("Ring Clock", messages: warnings)
+                    }
+                    if !s.modelErrors.isEmpty {
+                        overviewNotes("On-device Analysis", messages: s.modelErrors)
+                    }
+                    ringDetails(s)
                 }
-                .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 24)
             }
+            .frame(maxWidth: 640)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Obs.canvas)
+        .accessibilityIdentifier("overview-scroll")
     }
+
+    private func syncSummary(_ device: Device?) -> some View {
+        let lastSync = ring.lastSuccessfulSyncAt.map { $0.formatted(date: .abbreviated, time: .shortened) }
+            ?? latestLabel(date: device?.synced, time: device?.synced_hm)
+        return Button { showSync = true } label: {
+            HStack(alignment: .top, spacing: 10) {
+                if ring.busy || isRefreshingSummary {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                } else {
+                    Image(systemName: lastSync == nil ? "arrow.triangle.2.circlepath" : "clock")
+                        .font(.subheadline)
+                        .foregroundStyle(Obs.accent)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    if ring.busy {
+                        Text("Syncing ring").font(.subheadline.weight(.semibold))
+                    } else if isRefreshingSummary {
+                        Text(modelProgress.label ?? "Analyzing saved data").font(.subheadline.weight(.semibold))
+                    }
+                    Text(lastSync.map { "Last synced \($0)" } ?? "No recorded sync yet")
+                        .font(.subheadline)
+                        .foregroundStyle(Obs.ink2)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                    .foregroundStyle(Obs.ink2).accessibilityHidden(true)
+            }
+            .padding(.vertical, 7)
+            .frame(minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens ring connection and sync controls")
+    }
+
+    private func overviewVitals(_ s: Summary) -> some View {
+        let latestTemp = s.nights.first { $0.skin_temp != nil }
+        let latestOxygen = s.nights.first { $0.spo2_mean != nil }
+        let latestHR = s.vitals.hr
+        return MetricGrid {
+            VitalCell(tag: "Nightly HRV", icon: "waveform.path.ecg", accent: Obs.accent,
+                      value: MetricReading.count(s.vitals.hrv.latest), unit: "ms",
+                      delta: s.vitals.hrv.delta_pct, series: s.vitals.hrv.series,
+                      baseline: s.vitals.hrv.baseline,
+                      detail: latestLabel(date: VitalKind.hrv.series(in: s).last?.date),
+                      action: { vital = .hrv })
+            VitalCell(tag: "Heart Rate", icon: "heart.fill", accent: Obs.pulse,
+                      value: MetricReading.count(latestHR?.latest ?? s.vitals.rhr.latest), unit: "bpm",
+                      series: s.vitals.rhr.series, baseline: s.vitals.rhr.baseline, deltaGoodWhenPositive: false,
+                      detail: latestHR?.latest != nil
+                        ? latestLabel(date: latestHR?.date, time: latestHR?.hm)
+                        : [s.vitals.rhr.latest == nil ? nil : "Nightly minimum", latestLabel(date: VitalKind.heartRate.series(in: s).last?.date)]
+                            .compactMap { $0 }.joined(separator: " · "),
+                      action: { vital = .heartRate })
+            VitalCell(tag: "Skin Temperature", icon: "thermometer.medium", accent: Obs.bad,
+                      value: latestTemp?.skin_temp.map { ImperialUnits.fahrenheit($0).formatted(.number.precision(.fractionLength(1))) },
+                      unit: VitalKind.temp.unit,
+                      series: Array(s.nights.compactMap(\.skin_temp).prefix(14).reversed()).map(ImperialUnits.fahrenheit),
+                      detail: latestLabel(date: latestTemp.flatMap { s.wakeYmd($0) }),
+                      action: { vital = .temp })
+            VitalCell(tag: "Blood Oxygen", icon: "drop", accent: Obs.sleep,
+                      value: MetricReading.count(latestOxygen?.spo2_mean), unit: "%",
+                      series: Array(s.nights.compactMap(\.spo2_mean).prefix(14).reversed()),
+                      detail: latestLabel(date: latestOxygen.flatMap { s.wakeYmd($0) }),
+                      action: { vital = .oxygen })
+        }
+    }
+
+    @ViewBuilder private func overviewInsights(_ s: Summary) -> some View {
+        if let digest = s.digest {
+            VStack(alignment: .leading, spacing: 8) {
+                Rule("Insights")
+                Text(digest).font(.body).foregroundStyle(Obs.ink2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .obsCard()
+        }
+        if let debt = s.sleepDebt {
+            SleepDebtCard(debt: debt) { showSleepDebt = true }
+        }
+        if let radar = s.symptomRadar, radar.available {
+            IllnessCard(illness: radar)
+        }
+        if s.cardio?.vascular_age != nil || s.fitness?.vo2max != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                Rule("Cardiovascular")
+                if let cv = s.cardio, let va = cv.vascular_age {
+                    ObsStat(label: "Vascular age", value: String(format: "%.1f yr", va))
+                    if let ca = cv.chronological_age { ObsStat(label: "Compared with your age", value: relAge(va - ca)) }
+                    if let pwv = cv.pwv_ms {
+                        ObsStat(label: "Pulse-wave velocity", value: String(format: "%.2f ft/s", ImperialUnits.feet(pwv)))
+                    }
+                    if let seg = cv.segments { ObsStat(label: "Segments analyzed", value: "\(seg)") }
+                }
+                if let vo = s.fitness?.vo2max {
+                    ObsStat(label: "VO₂max estimate", value: String(format: "%.1f ml/kg/min", vo))
+                }
+            }
+            .obsCard()
+        }
+    }
+
+    private func overviewNotes(_ title: String, messages: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Rule(title)
+            ForEach(messages, id: \.self) { Text($0).font(.footnote).foregroundStyle(Obs.ink2) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .obsCard()
+    }
+
+    private func ringDetails(_ s: Summary) -> some View {
+        DisclosureGroup("Ring Details") {
+            VStack(spacing: 12) {
+                ObsStat(label: "Serial", value: s.device?.serial ?? "Unavailable")
+                ObsStat(label: "Firmware", value: s.device?.firmware ?? "Unavailable")
+                ObsStat(label: "Battery", value: s.device?.battery_pct.map { "\($0)%" } ?? "Unavailable",
+                        accent: (s.device?.battery_pct ?? 100) < 20 ? Obs.bad : Obs.ink)
+                if let recorded = s.device?.battery_recorded {
+                    ObsStat(label: "Battery reading", value: latestLabel(date: recorded, time: s.device?.battery_recorded_hm) ?? recorded)
+                }
+                if let raw = s.device?.raw_events ?? s.device?.total_events {
+                    ObsStat(label: "Events", value: s.device?.decoded_events.map { "\(raw) raw · \($0) decoded" } ?? "\(raw)")
+                }
+                BuildStamp(prefix: s.device?.days_of_data.map { span in
+                    let observed = s.device?.observed_days.map { " (\($0) observed)" } ?? ""
+                    return "\(String(format: "%.0f", span)) days\(observed) · \(s.device?.nights ?? s.nights.count) nights"
+                })
+            }
+            .padding(.top, 12)
+        }
+        .obsCard()
+    }
+
 }
 
 /// Which build is actually on this phone. A sideloaded app has no App Store version

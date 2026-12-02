@@ -185,12 +185,12 @@ struct RawDataView: View {
                     }
                 }
             }
-            .padding(20)
+            .padding(16)
             .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
         }
         .background(Obs.canvas)
-        .navigationTitle(filter.isEmpty ? "Raw data" : filter)
+        .navigationTitle(filter.isEmpty ? "Raw Data" : filter)
         .navigationBarTitleDisplayMode(.inline)
         .task { reload() }
         .onChange(of: field) { _, _ in updatePoints() }
@@ -212,7 +212,7 @@ struct RawDataView: View {
                         Text(k.decoded == k.total ? "\(k.total)" : "\(k.decoded)/\(k.total)")
                             .font(Obs.mono(12)).foregroundStyle(Obs.muted)
                     }
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
             }

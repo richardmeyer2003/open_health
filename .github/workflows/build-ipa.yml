@@ -54,15 +54,25 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Validate Scriptable exports and sleep staging on simulator
+      - name: Run iOS regression tests
+        id: ios-tests
         working-directory: apps/ios/OuraApp
         run: |
           SIMULATOR=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS-26" in k for v in vs if "iPhone" in v["name"]))')
+          echo "simulator=$SIMULATOR" >> "$GITHUB_OUTPUT"
           xcodebuild test -project OuraApp.xcodeproj -scheme OuraApp \
             -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -only-testing:OuraAppTests/ScriptableTests \
-            -only-testing:OuraAppTests/SleepStageReportTests \
+            -derivedDataPath "$RUNNER_TEMP/SimulatorDerivedData" \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Capture iPhone simulator review
+        continue-on-error: true
+        run: |
+          bash tools/capture_ios_review.sh "${{ steps.ios-tests.outputs.simulator }}" \
+            "$RUNNER_TEMP/SimulatorDerivedData/Build/Products/Debug-iphonesimulator/OuraApp.app" \
+            "$RUNNER_TEMP/OpenOuraUIReview"
+          zip -j OpenOura-Simulator-Review.zip "$RUNNER_TEMP"/OpenOuraUIReview/*.png
 
       - name: Package unsigned IPA
         run: |
@@ -92,8 +102,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="ipa-build-${GITHUB_RUN_NUMBER}"
+          ASSETS=(OpenHealth-unsigned.ipa)
+          if [ -f OpenOura-Simulator-Review.zip ]; then
+            ASSETS+=(OpenOura-Simulator-Review.zip)
+          fi
           gh release create "$TAG" \
-            OpenHealth-unsigned.ipa \
+            "${ASSETS[@]}" \
             --title "Open Health IPA Build ${GITHUB_RUN_NUMBER}" \
             --notes "IPA for re-signing. The Activity widget requires the shared App Group entitlement on both targets." \
             --target "$GITHUB_SHA"

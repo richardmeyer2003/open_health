@@ -215,9 +215,8 @@ struct ProfileSettingsView: View {
                     Text("Exports workouts (and removes ones the ring no longer detects), sleep stages, heart rate, HRV, resting HR, steps, active calories, and distance. Data stays on this iPhone.")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Obs.canvas.ignoresSafeArea())
-            .navigationTitle("Profile")
+            .formStyle(.grouped)
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

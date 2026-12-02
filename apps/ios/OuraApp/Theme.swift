@@ -13,20 +13,21 @@ enum Obs {
         })
     }
 
-    static let paper = adaptive(light: 0xf4f7ff, dark: 0x101727)
-    static let ink = adaptive(light: 0x101e36, dark: 0xf0f5ff)
-    static let ink2 = adaptive(light: 0x344662, dark: 0xc1cee4)
-    static let muted = adaptive(light: 0x4b5e78, dark: 0xa5b6d0)
-    static let rule = adaptive(light: 0xc7d4e8, dark: 0x34445e)
-    static let accent = adaptive(light: 0x2557ac, dark: 0x91b8ff)
+    static let paper = Color(uiColor: .systemGroupedBackground)
+    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let ink = Color(uiColor: .label)
+    static let ink2 = Color(uiColor: .secondaryLabel)
+    static let muted = Color(uiColor: .secondaryLabel)
+    static let rule = Color(uiColor: .separator)
+    static let accent = adaptive(light: 0x2458a9, dark: 0x99bdff)
+    static let sleep = adaptive(light: 0x6647a7, dark: 0xc4adf6)
+    static let activity = adaptive(light: 0x087565, dark: 0x6ed6be)
+    static let pulse = adaptive(light: 0xa62e46, dark: 0xff9bb1)
 
     static let chart = adaptive(light: 0x426992, dark: 0xa6c5eb)
     static let good = adaptive(light: 0x087152, dark: 0x53d9a4)
     static let bad = adaptive(light: 0x9e471d, dark: 0xffa476)
     static let alert = adaptive(light: 0xaa3038, dark: 0xff8d98)
-
-    private static let canvasBlue = adaptive(light: 0xcbdcff, dark: 0x233b6a)
-    private static let canvasAqua = adaptive(light: 0xd4f1f0, dark: 0x1a3e4e)
 
     // Back-compat names. `teal` is the quiet chart color; `yellow` is a problem.
     static var teal: Color { chart }
@@ -37,16 +38,7 @@ enum Obs {
     static var baseLow: Color { paper }
     static var trace: Color { rule }
 
-    static var canvas: some View {
-        ZStack {
-            paper
-            RadialGradient(colors: [canvasBlue, paper.opacity(0)], center: .topTrailing,
-                           startRadius: 0, endRadius: 520)
-            RadialGradient(colors: [canvasAqua, paper.opacity(0)], center: .bottomLeading,
-                           startRadius: 0, endRadius: 420)
-        }
-        .ignoresSafeArea()
-    }
+    static var canvas: Color { paper }
 
     // Sleep stages keep distinct hues (deep / light / REM / wake). Other charts
     // stay gray unless a value is actually good or a problem.
@@ -77,13 +69,28 @@ enum Obs {
     }
 
     static func heading(_ size: CGFloat) -> Font {
-        .system(size: size, weight: .semibold, design: .rounded)
+        .system(textStyle(for: size)).weight(.semibold)
     }
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .monospaced)
+        .system(textStyle(for: size)).weight(weight).monospacedDigit()
     }
     static func prose(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight)
+        .system(textStyle(for: size)).weight(weight)
+    }
+
+    private static func textStyle(for size: CGFloat) -> Font.TextStyle {
+        switch size {
+        case 32...: return .largeTitle
+        case 25...: return .title
+        case 21...: return .title2
+        case 19...: return .title3
+        case 17...: return .body
+        case 16...: return .callout
+        case 14...: return .subheadline
+        case 13...: return .footnote
+        case 12...: return .caption
+        default: return .caption2
+        }
     }
 }
 
@@ -95,13 +102,13 @@ struct ObsTag: View {
         HStack(spacing: 7) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.subheadline)
                     .foregroundStyle(Obs.muted)
+                    .accessibilityHidden(true)
             }
-            Text(text.uppercased())
-                .font(Obs.mono(11, .medium))
-                .tracking(1.6)
-                .foregroundStyle(Obs.muted)
+            Text(text.prefix(1).uppercased() + text.dropFirst())
+                .font(.headline)
+                .foregroundStyle(Obs.ink)
         }
     }
 }
@@ -114,24 +121,18 @@ struct ObsRule: View {
 }
 
 struct ObsCard: ViewModifier {
-    var padding: CGFloat = 18
-    var radius: CGFloat = 22
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    var padding: CGFloat = 16
+    var radius: CGFloat = 20
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius)
-        return content
+        content
             .padding(padding)
-            .background {
-                if reduceTransparency { shape.fill(Obs.paper) }
-                else { shape.fill(.regularMaterial) }
-            }
-            .overlay { shape.strokeBorder(Obs.rule.opacity(0.65), lineWidth: 1).allowsHitTesting(false) }
+            .background(Obs.surface, in: RoundedRectangle(cornerRadius: radius))
     }
 }
 
 extension View {
-    func obsCard(padding: CGFloat = 18, radius: CGFloat = 22) -> some View {
+    func obsCard(padding: CGFloat = 16, radius: CGFloat = 20) -> some View {
         modifier(ObsCard(padding: padding, radius: radius))
     }
 
@@ -151,18 +152,109 @@ extension View {
         #endif
     }
 
-    @ViewBuilder
-    func glassToolbar() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 24)
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            glassEffect(.regular, in: shape)
-        } else {
-            background(.regularMaterial, in: shape)
+}
+
+struct MetricGrid<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let maximumColumns: Int
+    let content: Content
+
+    init(columns: Int = 2, @ViewBuilder content: () -> Content) {
+        maximumColumns = columns
+        self.content = content()
+    }
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading),
+                                 count: typeSize.isAccessibilitySize ? 1 : maximumColumns),
+                  alignment: .leading, spacing: 12) {
+            content
         }
-        #else
-        background(.regularMaterial, in: shape)
-        #endif
+    }
+}
+
+struct MetricCardHeader: View {
+    let title: String
+    let icon: String
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon).font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint).accessibilityHidden(true)
+            Text(title).font(.subheadline.weight(.semibold))
+                .foregroundStyle(Obs.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                .foregroundStyle(Obs.ink2).accessibilityHidden(true)
+        }
+    }
+}
+
+enum ReportDate {
+    private static func formatter(_ template: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.setLocalizedDateFormatFromTemplate(template)
+        return f
+    }
+
+    private static let input: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private static let heading = formatter("yMMMd")
+    private static let grouping = formatter("yMMMM")
+
+    static func label(_ day: String) -> String {
+        input.date(from: day).map { heading.string(from: $0) } ?? day
+    }
+
+    static func month(_ day: String) -> String? {
+        input.date(from: day).map { grouping.string(from: $0) }
+    }
+}
+
+struct MetricReading: View {
+    let value: String?
+    let unit: String
+    var size: Font = .title
+
+    var body: some View {
+        if let value {
+            Text("\(Text(value).font(size.weight(.semibold)).foregroundStyle(Obs.ink)) \(Text(unit).font(.subheadline).foregroundStyle(Obs.ink2))")
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("No reading")
+                .font(.subheadline)
+                .foregroundStyle(Obs.ink2)
+        }
+    }
+
+    static func count(_ value: Double?) -> String? {
+        guard let value, value.isFinite else { return nil }
+        return value.rounded(.towardZero).formatted(.number.precision(.fractionLength(0)))
+    }
+
+    static func spoken(_ value: String?, unit: String) -> String {
+        guard let value else { return "No reading" }
+        let longUnit: String
+        switch unit {
+        case "bpm": longUnit = "beats per minute"
+        case "ms": longUnit = "milliseconds"
+        case "°F": longUnit = "degrees Fahrenheit"
+        case "%": longUnit = "percent"
+        case "h": longUnit = "hours"
+        case "kcal": longUnit = "kilocalories"
+        case "mi": longUnit = "miles"
+        default: longUnit = unit
+        }
+        return "\(value) \(longUnit)"
     }
 }
 
@@ -171,11 +263,23 @@ struct ObsStat: View {
     let value: String
     var accent: Color = Obs.ink
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label).font(Obs.mono(13)).foregroundStyle(Obs.ink2)
-            Spacer(minLength: 16)
-            Text(value).font(Obs.mono(15, .medium)).foregroundStyle(accent)
-                .monospacedDigit()
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                name.fixedSize()
+                Spacer(minLength: 0)
+                reading.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                name
+                reading
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
     }
+
+    private var name: some View { Text(label).font(.subheadline).foregroundStyle(Obs.ink2) }
+    private var reading: some View { Text(value).font(.body.weight(.medium)).foregroundStyle(accent).monospacedDigit() }
 }

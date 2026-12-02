@@ -433,10 +433,10 @@ enum VitalKind: String, Identifiable, CaseIterable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .hrv: return "nightly hrv"
-        case .heartRate: return "heart rate"
-        case .temp: return "skin temp"
-        case .oxygen: return "blood o₂"
+        case .hrv: return "Nightly HRV"
+        case .heartRate: return "Heart Rate"
+        case .temp: return "Skin Temperature"
+        case .oxygen: return "Blood Oxygen"
         }
     }
     var unit: String {
@@ -485,7 +485,7 @@ enum VitalKind: String, Identifiable, CaseIterable {
 }
 
 // selects which day + which tab the full-page report opens on.
-struct ReportSel: Identifiable { let day: String; let sleep: Bool; var id: String { day + (sleep ? "-s" : "-a") } }
+struct ReportSel: Identifiable, Hashable { let day: String; let sleep: Bool; var id: String { day + (sleep ? "-s" : "-a") } }
 
 // A calendar-day activity profile is convenient for storage, but people experience
 // activity between waking and going back to bed. This view model joins the tail of

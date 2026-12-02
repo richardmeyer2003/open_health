@@ -74,7 +74,7 @@ struct ResearchExportView: View {
                 Text("Each row is one value the ring recorded; nothing is averaged or scored. A README in the ZIP describes every column.")
             }
         }
-        .navigationTitle("Research export")
+        .navigationTitle("Research Export")
         .sheet(isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } })) {
             if let file { DiagnosticsShare(url: file) }
         }

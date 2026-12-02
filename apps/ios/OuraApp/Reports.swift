@@ -719,24 +719,31 @@ struct Rule: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        HStack(spacing: 10) {
-            Text(text.uppercased()).font(Obs.mono(10, .medium)).tracking(2).foregroundStyle(Obs.ink2)
-            Rectangle().fill(Obs.trace.opacity(0.5)).frame(height: 0.5)
-        }
+        Text(text.prefix(1).uppercased() + text.dropFirst())
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(Obs.ink)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
-// A big mono datum with a tiny uppercase caption — the readout atom.
 struct Readout: View {
     let value: String
     let caption: String
     var accent: Color = Obs.ink
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value).font(Obs.mono(20, .medium)).foregroundStyle(accent).monospacedDigit()
-            Text(caption.uppercased()).font(Obs.mono(9)).tracking(1.2).foregroundStyle(Obs.ink2)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(caption.prefix(1).uppercased() + caption.dropFirst())
+                .font(.subheadline).foregroundStyle(Obs.ink2)
+            Text(value == "–" ? "No reading" : value)
+                .font(value == "–" ? .subheadline : .title3.weight(.semibold))
+                .foregroundStyle(value == "–" ? Obs.ink2 : accent)
+                .monospacedDigit()
         }
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(caption)
+        .accessibilityValue(value == "–" ? "No reading" : value)
     }
 }
 
@@ -745,9 +752,9 @@ struct Polysomnograph: View {
     let night: NightRow
     var estimatedStages: [Int]? = nil
     @State private var cursorF: Double? = nil
-    private let gutterW: CGFloat = 76
-    private let hypH: CGFloat = 84
-    private let laneH: CGFloat = 44
+    @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 96
+    @ScaledMetric(relativeTo: .caption) private var hypH: CGFloat = 104
+    @ScaledMetric(relativeTo: .caption) private var laneH: CGFloat = 56
     private let axisH: CGFloat = 18
 
     private struct Lane { let label: String; let unit: String; let signal: SignalLane?; let stages: [Int]?; var stageSpan: [Double]? = nil }
@@ -768,10 +775,10 @@ struct Polysomnograph: View {
             let t0 = night.stages_t0_unix ?? Double(s0)
             let span = Double(e0 - s0)
             let a = (t0 - Double(s0)) / span, b = (t0 + Double(st5.count) * 300 - Double(s0)) / span
-            out.append(Lane(label: "Hypnogram · 5 min (Oura app)", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
+            out.append(Lane(label: "Sleep stages, 5-minute blocks", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
         }
         if night.hasHypnogram {
-            out.append(Lane(label: "Hypnogram", unit: "", signal: nil, stages: night.analysisStages))
+            out.append(Lane(label: "Sleep stages", unit: "", signal: nil, stages: night.analysisStages))
         } else if let estimatedStages {
             out.append(Lane(label: "Estimated stages", unit: "", signal: nil, stages: estimatedStages, stageSpan: [0, 1]))
         }
@@ -813,42 +820,60 @@ struct Polysomnograph: View {
     var body: some View {
         let win = nightWindow(night)
         let lanes = self.lanes
-        let totalH = lanes.reduce(0) { $0 + ($1.stages != nil ? hypH : laneH) } + axisH
+        let totalH = lanes.reduce(0) { $0 + ($1.stages != nil ? hypH : laneH) }
+            + CGFloat(max(0, lanes.count - 1)) * 0.5 + axisH
         GeometryReader { geo in
-            let plotW = geo.size.width - gutterW
+            let gutterW = min(labelWidth, geo.size.width * 0.42)
+            let plotW = max(1, geo.size.width - gutterW)
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
                     ForEach(lanes.indices, id: \.self) { i in
-                        laneRow(lanes[i], plotW: plotW)
-                        if i < lanes.count - 1 { Rectangle().fill(Obs.trace.opacity(0.25)).frame(height: 0.5) }
+                        laneRow(lanes[i], gutterW: gutterW, plotW: plotW, window: win)
+                        if i < lanes.count - 1 {
+                            Rectangle().fill(Obs.rule).frame(height: 0.5).accessibilityHidden(true)
+                        }
                     }
-                    axisRow(win, plotW: plotW)
+                    axisRow(win, gutterW: gutterW, plotW: plotW).accessibilityHidden(true)
                 }
                 if let f = cursorF {
                     Rectangle().fill(Obs.ink.opacity(0.85)).frame(width: 1, height: totalH - axisH)
                         .offset(x: gutterW + CGFloat(f) * plotW)
-                        .allowsHitTesting(false)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                     Text(clockAt(win, f)).font(Obs.mono(10, .medium)).foregroundStyle(Obs.paper)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Obs.ink, in: RoundedRectangle(cornerRadius: 4))
                         .offset(x: gutterW + CGFloat(f) * plotW - 18, y: -2)
-                        .allowsHitTesting(false)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
+            .simultaneousGesture(DragGesture(minimumDistance: 0)
                 .onChanged { g in cursorF = Double(max(0, min(1, (g.location.x - gutterW) / plotW))) }
                 .onEnded { _ in cursorF = nil })
         }
         .frame(height: totalH)
     }
 
-    @ViewBuilder private func laneRow(_ lane: Lane, plotW: CGFloat) -> some View {
+    private func laneRow(_ lane: Lane, gutterW: CGFloat, plotW: CGFloat,
+                         window: (a: Int, b: Int, span: Int)) -> some View {
         let h = lane.stages != nil ? hypH : laneH
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(lane.label).font(Obs.mono(10)).foregroundStyle(Obs.ink2)
-                Text(gutterValue(lane)).font(Obs.mono(12, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
+        return HStack(spacing: 0) {
+            Group {
+                if lane.stages != nil {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach([4, 3, 2, 1], id: \.self) { stage in
+                            Text(stageName(stage))
+                                .font(.caption)
+                                .foregroundStyle(cursorF != nil && gutterValue(lane) == stageName(stage) ? Obs.ink : Obs.ink2)
+                                .frame(maxHeight: .infinity)
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(lane.label).font(.caption).foregroundStyle(Obs.ink2)
+                        Text(gutterValue(lane)).font(.caption.weight(.semibold)).monospacedDigit()
+                    }
+                }
             }
             .frame(width: gutterW, alignment: .leading)
             Group {
@@ -858,6 +883,27 @@ struct Polysomnograph: View {
             .frame(width: plotW, height: h)
         }
         .frame(height: h)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(lane.label)
+        .accessibilityValue(spokenValue(lane, window: window))
+        .accessibilityHint("Swipe up or down to move through time")
+        .accessibilityAdjustableAction { direction in
+            let step = 30.0 / Double(window.span)
+            switch direction {
+            case .increment: cursorF = min(0.999_999, (cursorF ?? -step) + step)
+            case .decrement: cursorF = max(0, (cursorF ?? 1) - step)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func spokenValue(_ lane: Lane, window: (a: Int, b: Int, span: Int)) -> String {
+        let value = gutterValue(lane)
+        if let cursorF {
+            return "\(clockAt(window, cursorF)), \(value == "–" || value == "—" ? "No reading" : value)"
+        }
+        if lane.stages != nil { return "Awake, REM, light and deep over time" }
+        return "Average \(value)"
     }
 
     private func gutterValue(_ lane: Lane) -> String {
@@ -896,14 +942,18 @@ struct Polysomnograph: View {
         return "\(fmt(mean)) \(lane.unit)"
     }
 
-    private func axisRow(_ win: (a: Int, b: Int, span: Int), plotW: CGFloat) -> some View {
-        HStack(spacing: 0) {
+    private func axisRow(_ win: (a: Int, b: Int, span: Int), gutterW: CGFloat, plotW: CGFloat) -> some View {
+        let ticks = hourTicks(win)
+        let stride = max(1, Int(ceil(CGFloat(ticks.count) * 24 / plotW)))
+        return HStack(spacing: 0) {
             Color.clear.frame(width: gutterW)
             GeometryReader { g in
-                ForEach(hourTicks(win), id: \.self) { t in
+                ForEach(ticks.indices.filter { $0.isMultiple(of: stride) }, id: \.self) { index in
+                    let t = ticks[index]
                     Text(String(format: "%02d", (t % 1440) / 60))
-                        .font(Obs.mono(9)).foregroundStyle(Obs.ink2)
-                        .position(x: CGFloat(Double(t - win.a) / Double(win.span)) * g.size.width, y: 8)
+                        .font(.system(size: 10).monospacedDigit()).foregroundStyle(Obs.ink2)
+                        .position(x: min(max(10, CGFloat(Double(t - win.a) / Double(win.span)) * g.size.width),
+                                         max(10, g.size.width - 10)), y: 9)
                 }
             }.frame(width: plotW, height: axisH)
         }
@@ -1406,7 +1456,7 @@ struct SleepDebtDetail: View {
                     }.padding(24)
                 }
             }
-            .navigationTitle("sleep debt").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Sleep Debt").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
     }
@@ -1434,7 +1484,6 @@ struct DayReportView: View {
     let s: Summary
     let day: String
     @State var tab: Tab
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.dayAnalysis) private var analysis
     @State private var refreshing: Tab?
     @State private var refreshMessages: [String: String] = [:]
@@ -1444,48 +1493,36 @@ struct DayReportView: View {
     typealias Tab = DayAnalysisKind
 
     var body: some View {
-        ZStack {
-            Obs.canvas.ignoresSafeArea()
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Obs.ink2)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Back")
-                    Text(day).font(Obs.mono(13, .medium)).foregroundStyle(Obs.ink)
-                        .lineLimit(1).fixedSize()
-                    Spacer(minLength: 6)
-                    Picker("", selection: $tab) {
-                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented).fixedSize()
-                    if let analysis { refreshButton(analysis) }
-                    exportMenu
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Picker("Day report", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .padding(.horizontal, 8).padding(.vertical, 6)
-                .glassToolbar()
-                .padding(.horizontal, 12).padding(.vertical, 6)
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 26) {
-                        if let analysis, let note = refreshNote(analysis) {
-                            Text(note)
-                                .font(.footnote).foregroundStyle(Obs.muted)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.updatesFrequently)
-                        }
-                        if tab == .sleep { SleepReport(s: analysis?.summary ?? s, day: day) }
-                        else { ActivityReport(s: analysis?.summary ?? s, day: day) }
-                    }
-                    .padding(20).padding(.bottom, 60)
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("day-report-picker")
+                if let note = refreshNote {
+                    Text(note)
+                        .font(.footnote).foregroundStyle(Obs.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.updatesFrequently)
                 }
+                if tab == .sleep { SleepReport(s: analysis?.summary ?? s, day: day) }
+                else { ActivityReport(s: analysis?.summary ?? s, day: day) }
+            }
+            .frame(maxWidth: 640)
+            .padding(16)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Obs.canvas)
+        .navigationTitle(ReportDate.label(day))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let analysis { refreshButton(analysis) }
+                exportMenu
             }
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .accessibilityIdentifier("day-report-scroll")
         .sheet(isPresented: Binding(get: { exportFile != nil }, set: { if !$0 { exportFile = nil } })) {
             if let exportFile { DiagnosticsShare(url: exportFile) }
         }
@@ -1519,15 +1556,9 @@ struct DayReportView: View {
                 refreshing = nil
             }
         } label: {
-            Group {
-                if refreshing == tab { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.clockwise").font(.system(size: 15, weight: .medium)) }
-            }
-            .foregroundStyle(Obs.ink2)
-            .frame(width: 34, height: 34)
-            .contentShape(Rectangle())
+            if refreshing == tab { ProgressView().controlSize(.small) }
+            else { Image(systemName: "arrow.clockwise") }
         }
-        .buttonStyle(.plain)
         .disabled(refreshing != nil || analysis.isBusy)
         .opacity(analysis.isBusy && refreshing == nil ? 0.4 : 1)
         .accessibilityLabel(refreshing == tab ? "Refreshing \(tab.rawValue.lowercased()) analysis"
@@ -1535,7 +1566,7 @@ struct DayReportView: View {
     }
 
     /// Only shown while a refresh runs or right after one, so the report keeps its space.
-    private func refreshNote(_ analysis: DayAnalysisContext) -> String? {
+    private var refreshNote: String? {
         if let message = refreshMessages[tab.rawValue] { return message }
         if refreshing == tab { return "Keep the app open while analysis runs." }
         return nil
@@ -1549,10 +1580,6 @@ struct DayReportView: View {
             Button { export(share: true) } label: { Label("Share JSON…", systemImage: "square.and.arrow.up") }
         } label: {
             Image(systemName: exportNote == nil ? "square.and.arrow.up" : "checkmark")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Obs.ink2)
-                .frame(width: 34, height: 34)
-                .contentShape(Rectangle())
                 .contentTransition(.symbolEffect(.replace))
         }
         .accessibilityLabel(exportNote ?? "Export \(tab.rawValue.lowercased()) data as JSON")
@@ -1615,23 +1642,25 @@ struct SleepReport: View {
             let metrics = (n.hypnogram.flatMap { st in Sleep.metrics(Sleep.isOuraStaging(n.staging_source) ? st : Sleep.smooth(st, 5), inBedS: n.durationS) })
             let asleepH = metrics.map { $0.asleepMin / 60 }
 
-            // summary strip
-            HStack(alignment: .top, spacing: 0) {
-                Readout(value: n.in_bed_h.map { String(format: "%.1f h", $0) } ?? "–", caption: "in bed")
-                Readout(value: asleepH.map { String(format: "%.1f h", $0) } ?? "–", caption: "asleep")
-                Readout(value: n.efficiency.map { "\(Int($0))%" } ?? "–", caption: "efficiency")
+            MetricGrid {
+                Readout(value: n.in_bed_h.map { String(format: "%.1f hours", $0) } ?? "–", caption: "Time in bed")
+                Readout(value: asleepH.map { String(format: "%.1f hours", $0) } ?? "–", caption: "Time asleep")
+                Readout(value: n.efficiency.map { "\(Int($0))%" } ?? "–", caption: "Sleep efficiency")
                 Button {
                     bedtimeDate = Self.dateFromHM(n.start)
                     wakeupDate = Self.dateFromHM(n.end)
                     editingBedtime.toggle()
                 } label: {
-                    Readout(value: "\(n.start ?? "–")–\(n.end ?? "–")",
-                            caption: n.isBedtimeManual ? "bedtime · edited" : "bedtime · adjust",
-                            accent: editingBedtime ? Obs.chart : Obs.ink)
+                    Readout(value: n.start.flatMap { start in n.end.map { "\(start)–\($0)" } } ?? "–",
+                            caption: n.isBedtimeManual ? "Bedtime · Edited" : "Bedtime",
+                            accent: Obs.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Adjust bedtime and wake-up time")
+                .accessibilityHint("Adjust bedtime and wake-up time")
             }
+            .obsCard()
 
             if editingBedtime {
                 bedtimeEditor(n)
@@ -1654,10 +1683,9 @@ struct SleepReport: View {
 
                 Rule("Sleep stages")
                 StageBar(n: n)
-                HStack(spacing: 16) {
+                MetricGrid {
                     ForEach([("Deep", n.deep_pct), ("Light", n.light_pct), ("REM", n.rem_pct), ("Awake", n.wake_pct)], id: \.0) { name, pct in
-                        Text(name).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                            + Text(" \(Int(pct ?? 0))%").font(Obs.mono(11, .medium)).foregroundStyle(Obs.ink)
+                        Readout(value: pct.map { "\(Int($0))%" } ?? "–", caption: name)
                     }
                 }
                 if let m = metrics { clinicalGrid(m) }
@@ -1694,86 +1722,54 @@ struct SleepReport: View {
 
     @ViewBuilder private func bedtimeEditor(_ n: NightRow) -> some View {
         let nightKey = n.date ?? day
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 16) {
-                HStack(spacing: 6) {
-                    Text("BEDTIME").font(Obs.mono(9)).tracking(1.1).foregroundStyle(Obs.ink2)
-                    DatePicker("Bedtime", selection: $bedtimeDate, displayedComponents: .hourAndMinute)
-                        .labelsHidden()
-                        .disabled(savingBedtime)
+        VStack(alignment: .leading, spacing: 12) {
+            DatePicker("Bedtime", selection: $bedtimeDate, displayedComponents: .hourAndMinute)
+            DatePicker("Wake-up", selection: $wakeupDate, displayedComponents: .hourAndMinute)
+            Button(savingBedtime ? "Saving…" : "Apply Bedtime") {
+                let startHM = Self.hmFromDate(bedtimeDate)
+                let endHM = Self.hmFromDate(wakeupDate)
+                savingBedtime = true
+                Task {
+                    try? BedtimeOverrideStore.set(startHM: startHM, endHM: endHM, forNightKey: nightKey, night: n)
+                    _ = await analysis?.refresh(DayAnalysisRequest(day: day, kind: .sleep))
+                    savingBedtime = false
+                    editingBedtime = false
                 }
-                HStack(spacing: 6) {
-                    Text("WAKE-UP").font(Obs.mono(9)).tracking(1.1).foregroundStyle(Obs.ink2)
-                    DatePicker("Wake-up", selection: $wakeupDate, displayedComponents: .hourAndMinute)
-                        .labelsHidden()
-                        .disabled(savingBedtime)
-                }
-                Spacer(minLength: 0)
             }
-            HStack(spacing: 12) {
-                Button {
-                    let startHM = Self.hmFromDate(bedtimeDate)
-                    let endHM = Self.hmFromDate(wakeupDate)
+            .buttonStyle(.borderedProminent)
+
+            if n.isBedtimeManual || n.raw_start != nil {
+                Button("Reset to Ring Bedtime") {
                     savingBedtime = true
                     Task {
-                        try? BedtimeOverrideStore.set(startHM: startHM, endHM: endHM, forNightKey: nightKey, night: n)
+                        try? BedtimeOverrideStore.clear(forNightKey: nightKey, night: n)
                         _ = await analysis?.refresh(DayAnalysisRequest(day: day, kind: .sleep))
                         savingBedtime = false
                         editingBedtime = false
                     }
-                } label: {
-                    Text(savingBedtime ? "saving…" : "apply")
-                        .font(Obs.mono(11, .medium))
-                        .foregroundStyle(Obs.paper)
-                        .padding(.horizontal, 12).padding(.vertical, 5)
-                        .background(Obs.ink, in: RoundedRectangle(cornerRadius: 4))
                 }
-                .buttonStyle(.plain)
-                .disabled(savingBedtime)
-
-                if n.isBedtimeManual || n.raw_start != nil {
-                    Button {
-                        savingBedtime = true
-                        Task {
-                            try? BedtimeOverrideStore.clear(forNightKey: nightKey, night: n)
-                            _ = await analysis?.refresh(DayAnalysisRequest(day: day, kind: .sleep))
-                            savingBedtime = false
-                            editingBedtime = false
-                        }
-                    } label: {
-                        Text("reset\(n.raw_start.map { " (\($0)–\(n.raw_end ?? ""))" } ?? "")")
-                            .font(Obs.mono(11))
-                            .foregroundStyle(Obs.ink2)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Obs.trace.opacity(0.6), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(savingBedtime)
-                }
-
-                Button {
-                    editingBedtime = false
-                } label: {
-                    Text("cancel").font(Obs.mono(11)).foregroundStyle(Obs.muted)
-                }
-                .buttonStyle(.plain)
-                .disabled(savingBedtime)
+                .buttonStyle(.bordered)
             }
+            Button("Cancel", role: .cancel) { editingBedtime = false }
+                .buttonStyle(.bordered)
         }
-        .padding(12)
-        .background(Obs.paper.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Obs.trace.opacity(0.45), lineWidth: 0.6))
+        .disabled(savingBedtime)
+        .obsCard()
     }
 
     private var stageLegend: some View {
-        HStack(spacing: 16) {
-            ForEach([(1, "Deep"), (2, "Light"), (3, "REM"), (4, "Awake")], id: \.0) { code, name in
-                HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 2).fill(Obs.stage(code)).frame(width: 9, height: 9)
-                    Text(name).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
+        MetricGrid {
+            ForEach([(4, "Awake"), (3, "REM"), (2, "Light"), (1, "Deep")], id: \.0) { code, name in
+                Label {
+                    Text(name)
+                } icon: {
+                    RoundedRectangle(cornerRadius: 2).fill(Obs.stage(code))
+                        .frame(width: 10, height: 10).accessibilityHidden(true)
                 }
+                .font(.subheadline)
             }
         }
+        .accessibilityLabel("Sleep stage legend")
     }
 
     private func hasAnySeries(_ n: NightRow) -> Bool {
@@ -1795,8 +1791,7 @@ struct SleepReport: View {
             ("sleep cycles", "\(m.cycles)"),
             ("fragmentation", String(format: "%.0f /h", m.fragIndex)),
         ]
-        let cols = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
-        LazyVGrid(columns: cols, alignment: .leading, spacing: 18) {
+        MetricGrid {
             ForEach(cells, id: \.0) { Readout(value: $0.1, caption: $0.0) }
         }
     }
@@ -1808,8 +1803,7 @@ struct SleepReport: View {
             ("hrv · deep", hrv(a.hrvDeep)), ("hrv · light", hrv(a.hrvLight)), ("hrv · rem", hrv(a.hrvRem)),
             ("hr · deep", hr(a.hrDeep)), ("hr · light", hr(a.hrLight)), ("hr · rem", hr(a.hrRem)),
         ]
-        let cols = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
-        LazyVGrid(columns: cols, alignment: .leading, spacing: 18) {
+        MetricGrid {
             ForEach(cells, id: \.0) { Readout(value: $0.1, caption: $0.0) }
         }
     }
@@ -1881,30 +1875,34 @@ struct ActivityReport: View {
     var body: some View {
         let st = s.activity_daily[day]
         let prof = s.activity_profile[day] ?? []
-        let steps = compactSteps(st?.steps)
+        MetricGrid {
+            Readout(value: MetricReading.count(st?.steps) ?? "–", caption: "Steps")
+            Readout(value: MetricReading.count(st?.active_kcal).map { "\($0) kcal" } ?? "–", caption: "Active energy")
+            Readout(value: MetricReading.count(st?.total_kcal).map { "\($0) kcal" } ?? "–", caption: "Total energy")
+            Readout(value: st?.distance_m.map {
+                "\(ImperialUnits.miles($0).formatted(.number.precision(.fractionLength(2)))) mi"
+            } ?? "–", caption: "Distance")
+        }
+        .obsCard()
 
-        HStack(alignment: .top, spacing: 0) {
-            Readout(value: steps.value, caption: steps.unit)
-            Readout(value: st.map { "\(Int($0.active_kcal ?? 0))" } ?? "–", caption: "active kcal")
-            Readout(value: st.map { "\(Int($0.total_kcal ?? 0))" } ?? "–", caption: "total kcal")
-            if let d = st?.distance_m {
-                Readout(value: ImperialUnits.miles(d).formatted(.number.precision(.fractionLength(2))), caption: "distance · mi")
-            }
+        Rule("Movement Across the Day")
+        let timeline = s.wakingActivityTimeline(for: day)
+        if timeline.points.count > 1 {
+            MetProfile(timeline: timeline).obsCard()
+        } else {
+            Text("No movement readings for this day.").font(.subheadline).foregroundStyle(Obs.ink2)
         }
 
-        Rule("movement across the day")
-        MetProfile(timeline: s.wakingActivityTimeline(for: day))
-            .obsCard(padding: 14)
-
-        let bucketMin = prof.isEmpty ? 15.0 : 24.0 * 60.0 / Double(prof.count)
-        let activeMin = Double(prof.filter { $0 >= 3 }.count) * bucketMin
-        let lightMin = Double(prof.filter { $0 >= 1.5 && $0 < 3 }.count) * bucketMin
-        let peak = prof.max() ?? 0
-        let cols = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
-        LazyVGrid(columns: cols, alignment: .leading, spacing: 18) {
-            Readout(value: "\(Int(activeMin)) min", caption: "active")
-            Readout(value: "\(Int(lightMin)) min", caption: "lightly active")
-            Readout(value: String(format: "%.1f MET", peak), caption: "peak intensity")
+        if let peak = prof.max() {
+            let bucketMin = 24.0 * 60.0 / Double(prof.count)
+            let activeMin = Double(prof.filter { $0 >= 3 }.count) * bucketMin
+            let lightMin = Double(prof.filter { $0 >= 1.5 && $0 < 3 }.count) * bucketMin
+            MetricGrid {
+                Readout(value: "\(Int(activeMin)) min", caption: "Active")
+                Readout(value: "\(Int(lightMin)) min", caption: "Lightly active")
+                Readout(value: String(format: "%.1f MET", peak), caption: "Peak intensity")
+            }
+            .obsCard()
         }
 
         let ws = s.workoutsOn(day)
@@ -1917,12 +1915,6 @@ struct ActivityReport: View {
             }
         }
     }
-}
-
-private func compactSteps(_ steps: Double?) -> (value: String, unit: String) {
-    guard let steps else { return ("–", "steps") }
-    guard steps >= 1_000 else { return ("\(Int(steps.rounded()))", "steps") }
-    return (String(format: "%.1f", steps / 1_000), "k steps")
 }
 
 // MET-above-rest across the human waking day, rather than a calendar-day 00–24

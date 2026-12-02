@@ -179,53 +179,47 @@ private func monotonePath(_ points: [CGPoint]) -> Path {
     return path
 }
 
-// A vitals readout: big mono value, unit, delta vs baseline, sparkline.
 struct VitalCell: View {
     let tag: String
-    let value: String
+    let icon: String
+    let accent: Color
+    let value: String?
     let unit: String
     var delta: Double? = nil
     var series: [Double] = []
     var baseline: Double? = nil
     var deltaGoodWhenPositive = true
     var detail: String? = nil
-    var action: (() -> Void)? = nil
+    let action: () -> Void
+
+    private var comparison: String? {
+        delta.map { "\($0.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always())))% vs baseline" }
+    }
+
     var body: some View {
-        let tone = Obs.tone(delta: delta, goodWhenPositive: deltaGoodWhenPositive)
-        let stack = VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                ObsTag(tag)
-                if action != nil {
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Obs.trace)
+        let detail = detail.flatMap { $0.isEmpty ? nil : $0 }
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                MetricCardHeader(title: tag, icon: icon, tint: accent)
+                MetricReading(value: value, unit: unit)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(Obs.ink2) }
+                if let comparison {
+                    Text(comparison).font(.footnote)
+                        .foregroundStyle(Obs.tone(delta: delta, goodWhenPositive: deltaGoodWhenPositive))
+                }
+                if series.count > 1 {
+                    Sparkline(series: series, accent: accent, baseline: baseline)
                 }
             }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(value).font(Obs.mono(26, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
-                Text(unit).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-            }
-            if let d = delta {
-                Text("\(d >= 0 ? "+" : "")\(d, specifier: "%.0f")% vs base")
-                    .font(Obs.mono(10))
-                    .foregroundStyle(tone)
-            }
-            if let detail {
-                Text(detail).font(Obs.mono(10)).foregroundStyle(Obs.ink2)
-            }
-            if series.count > 1 {
-                Sparkline(series: series, accent: tone, baseline: baseline)
-            }
+            .frame(maxWidth: .infinity, minHeight: 76, alignment: .topLeading)
+            .obsCard()
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if let action {
-            Button(action: action) { stack.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(tag) \(value) \(unit)")
-                .accessibilityHint("Shows the trend over time")
-                .accessibilityIdentifier("vital-\(tag)")
-        } else {
-            stack
-        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tag)
+        .accessibilityValue([MetricReading.spoken(value, unit: unit), detail, comparison].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Shows the trend over time")
     }
 }
 
@@ -305,15 +299,13 @@ struct VitalTrendView: View {
                         }
                         .pickerStyle(.segmented)
                         if let last = points.last {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(format(last.value)).font(Obs.mono(34, .medium)).foregroundStyle(Obs.ink)
-                                Text(kind.unit).font(Obs.mono(14)).foregroundStyle(Obs.ink2)
-                            }
-                            HStack(spacing: 8) {
-                                Text(last.date).font(Obs.mono(12)).foregroundStyle(Obs.muted)
+                            VStack(alignment: .leading, spacing: 6) {
+                                MetricReading(value: format(last.value), unit: kind.unit, size: .largeTitle)
+                                    .accessibilityLabel(MetricReading.spoken(format(last.value), unit: kind.unit))
+                                Text(ReportDate.label(last.date)).font(.subheadline).foregroundStyle(Obs.ink2)
                                 if let d = deltaPct {
-                                    Text("\(d >= 0 ? "+" : "")\(d, specifier: "%.0f")% vs base")
-                                        .font(Obs.mono(12)).foregroundStyle(accent)
+                                    Text("\(d >= 0 ? "+" : "")\(d, specifier: "%.0f")% vs baseline")
+                                        .font(.footnote).foregroundStyle(accent)
                                 }
                             }
                         }
@@ -339,7 +331,7 @@ struct VitalTrendView: View {
                                 .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
                         }
                     }
-                    .padding(24)
+                    .padding(16)
                 }
             }
             .navigationTitle(kind.title)

@@ -145,6 +145,11 @@ smoothing window or a metric definition, change **both** implementations. Oura's
 `Sleep.isOuraStaging`); only the signal-derived estimate is. Both clients also draw
 `stages_5min`, the official app's 5-minute chart (`aggregate_30s_to_5min` / `Sleep.aggregate5Min`).
 
+When saved staging is unavailable, the iOS Sleep report can show a labeled estimate
+from timestamped ring heart rate, HRV and motion. The timeline leaves gaps where
+heart rate or HRV coverage is missing. This report-only fallback keeps estimates
+separate from saved sleep metrics and exports.
+
 **Autonomic-by-stage** (mean HR/HRV per sleep stage) is the same story: Rust
 `autonomic_by_stage` fills `nights[].autonomic` for the web; iOS recomputes in Swift
 (`Sleep.autonomic`) from its on-device hypnogram since that FFI field is null under
@@ -216,11 +221,6 @@ has no `illness`) and the ring-clock warnings (`clock.warnings`). Still iOS-only
   (`hr_bins`, with a 15 min / 1 h switch); iOS `HeartRate.swift` still shows hourly bars.
 - **Live heart rate** panel: `POST /api/live-hr` streams beats from `oura live-hr`
   (one minute per session, stoppable) as newline-delimited JSON.
-- **"Signal estimate" staging notice**: when a night is staged by the Rust signal
-  fallback (`staging_source === "signals"`, i.e. Python/torch or the `.pt` model is
-  absent on this machine), the web day view shows a note saying so and how to enable
-  Oura's model. iOS bundles the on-device model, so this condition is rare there and
-  has no matching label yet.
 
 - **Advanced & debugging**: on-ring feature toggles (`/api/feature`) and the per-type
   event stream. Profile editing is now native on iOS, including optional Apple Health

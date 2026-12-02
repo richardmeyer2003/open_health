@@ -3,7 +3,7 @@ import SwiftUI
 // Full-page, research-grade sleep & activity reports — the iOS counterpart to the web
 // dashboard's `sleepReport`/`activityReport` (see docs/clients-web-and-ios.md). The raw
 // per-night signal series arrive from build_summary (NightRow.series); the hypnogram is
-// the on-device SleepNet output (NightRow.stages, TORCH build). Sleep metrics + debt are
+// supplied by ring staging or the on-device model. Sleep metrics + debt are
 // computed here in Swift, mirroring crates/oura-summary so both clients agree.
 
 // ── science: hypnogram-derived metrics (mirror of oura-summary sleep_metrics) ──
@@ -601,6 +601,36 @@ enum Sleep {
         }
         return smooth(refined, 5)
     }
+
+    /// A report-only estimate from the shared signal fallback. Leave epochs
+    /// without nearby measured HR and HRV blank, and keep estimates out of saved
+    /// sleep metrics and exports.
+    static func estimatedStagesForReport(night: NightRow) -> [Int]? {
+        guard !night.hasHypnogram, let timed = night.series_t,
+              let start = night.start_unix, let end = night.end_unix,
+              let hr = timedSamples(timed.hr, startUnix: start, endUnix: end)?.filter({ $0.value > 0 }),
+              let hrv = timedSamples(timed.hrv, startUnix: start, endUnix: end)?.filter({ $0.value > 0 }),
+              Set(hr.map(\.unix)).count >= 12, Set(hrv.map(\.unix)).count >= 6,
+              let motion = timedSamples(timed.motion, startUnix: start, endUnix: end),
+              motion.contains(where: { $0.value >= 0 }),
+              let stages = estimateStages(night: night) else { return nil }
+
+        func coverage(_ samples: [TimedSample]) -> [ClosedRange<Double>] {
+            contiguousSegments(samples.sorted { $0.unix < $1.unix }).compactMap { segment in
+                guard let first = segment.first, let last = segment.last, last.unix > first.unix else { return nil }
+                let margin = laneGapSeconds / 2
+                return (first.unix - margin)...(last.unix + margin)
+            }
+        }
+        let hrCoverage = coverage(hr), hrvCoverage = coverage(hrv)
+        let step = (Double(end) - Double(start)) / Double(stages.count)
+        let supportedStages = stages.enumerated().map { index, stage in
+            let center = Double(start) + (Double(index) + 0.5) * step
+            return hrCoverage.contains { $0.contains(center) } && hrvCoverage.contains { $0.contains(center) } ? stage : 0
+        }
+        let supportedSeconds = Double(supportedStages.filter { $0 != 0 }.count) * step
+        return supportedSeconds >= 3600 ? supportedStages : nil
+    }
 }
 
 extension Summary {
@@ -713,6 +743,7 @@ struct Readout: View {
 // ── the polysomnograph: hypnogram + aligned signal lanes + a touch scrubber ──
 struct Polysomnograph: View {
     let night: NightRow
+    var estimatedStages: [Int]? = nil
     @State private var cursorF: Double? = nil
     private let gutterW: CGFloat = 76
     private let hypH: CGFloat = 84
@@ -739,7 +770,11 @@ struct Polysomnograph: View {
             let a = (t0 - Double(s0)) / span, b = (t0 + Double(st5.count) * 300 - Double(s0)) / span
             out.append(Lane(label: "Hypnogram · 5 min (Oura app)", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
         }
-        if let st = night.hypnogram, st.count > 1 { out.append(Lane(label: "Hypnogram", unit: "", signal: nil, stages: night.analysisStages)) }
+        if night.hasHypnogram {
+            out.append(Lane(label: "Hypnogram", unit: "", signal: nil, stages: night.analysisStages))
+        } else if let estimatedStages {
+            out.append(Lane(label: "Estimated stages", unit: "", signal: nil, stages: estimatedStages, stageSpan: [0, 1]))
+        }
         func sig(_ label: String, _ unit: String, _ v: [Double]?, _ color: Color,
                  _ dp: Int = 0, span: [Double]? = nil, times: [Double]? = nil,
                  rawTimed: [[Double]]? = nil, displayValue: @escaping (Double) -> Double = { $0 }) {
@@ -1636,14 +1671,20 @@ struct SleepReport: View {
 
                 Rule("Sleep summary")
                 if n.stagingComplete { interpretation(n, metrics) }
+            } else if let estimatedStages = Sleep.estimatedStagesForReport(night: n) {
+                Rule("Estimated sleep stages")
+                stageLegend
+                Polysomnograph(night: n, estimatedStages: estimatedStages)
+                    .obsCard(padding: 12)
+                Text("Estimated from ring heart rate, HRV, and motion. Gaps indicate missing readings.")
+                    .font(Obs.mono(12)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
             } else {
-                // model-free build: signals only, no hypnogram
                 if hasAnySeries(n) {
                     Rule("overnight signals")
                     Polysomnograph(night: n)
                         .obsCard(padding: 12)
                 }
-                Text("Sleep analysis is not available for this night yet.")
+                Text("Not enough overnight data is available to show sleep stages.")
                     .font(Obs.mono(12)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
             }
         } else {

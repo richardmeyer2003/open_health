@@ -54,13 +54,14 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Validate Scriptable exports on simulator
+      - name: Validate Scriptable exports and sleep staging on simulator
         working-directory: apps/ios/OuraApp
         run: |
           SIMULATOR=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS-26" in k for v in vs if "iPhone" in v["name"]))')
           xcodebuild test -project OuraApp.xcodeproj -scheme OuraApp \
             -destination "platform=iOS Simulator,id=$SIMULATOR" \
             -only-testing:OuraAppTests/ScriptableTests \
+            -only-testing:OuraAppTests/SleepStageReportTests \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Package unsigned IPA

@@ -70,7 +70,7 @@ capture() {
     xcrun simctl io "$simulator" screenshot "$out/$name.png"
 }
 
-xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+xcrun simctl status_bar "$simulator" override --time '9:41' || true
 xcrun simctl ui "$simulator" content_size large
 for appearance in light dark; do
     xcrun simctl ui "$simulator" appearance "$appearance"
@@ -79,6 +79,8 @@ for appearance in light dark; do
 done
 
 xcrun simctl ui "$simulator" appearance light
-xcrun simctl ui "$simulator" content_size accessibility-medium
+if ! xcrun simctl ui "$simulator" content_size accessibility-medium; then
+    xcrun simctl ui "$simulator" content_size extra-extra-extra-large
+fi
 capture "overview-large-text"
 capture "sleep-large-text" -openDay "$day"

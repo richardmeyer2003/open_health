@@ -43,9 +43,14 @@ extension Sleep {
         }
 
         let supported = (0..<count).filter { pulse[$0] != nil && variability[$0] != nil }
-        guard supported.count >= 120 else { return nil }
+        let covered = supported.reduce(0.0) { $0 + min(30, night.durationS - Double($1 * 30)) }
+        guard covered >= 3600 else { return nil }
         let rates = supported.compactMap { pulse[$0] }
         let hrvValues = supported.compactMap { variability[$0] }
+        // Flat traces cannot discriminate sleep stages. Avoid publishing a
+        // whole night of "Light" with a seemingly perfect efficiency.
+        guard (rates.max() ?? 0) - (rates.min() ?? 0) >= 1 ||
+              (hrvValues.max() ?? 0) - (hrvValues.min() ?? 0) >= 1 else { return nil }
         let base = percentile(rates, 0.50)
         let spread = max(2, percentile(rates, 0.75) - percentile(rates, 0.25))
         let typicalHRV = percentile(hrvValues, 0.50)
@@ -57,17 +62,27 @@ extension Sleep {
             let nearby = pulse[window].compactMap { $0 }
             let range = (nearby.max() ?? bpm) - (nearby.min() ?? bpm)
             let activity = movement[window].reduce(0, +)
+            // Slow changes across the night can obscure a local dip or rise.
+            // Compare against nearby readings too, stopping at either edge of a gap.
+            var lo = i, hi = i
+            while lo > max(0, i - 30), pulse[lo - 1] != nil, variability[lo - 1] != nil { lo -= 1 }
+            while hi < min(count - 1, i + 30), pulse[hi + 1] != nil, variability[hi + 1] != nil { hi += 1 }
+            let context = pulse[lo...hi].compactMap { $0 }
+            let local = context.reduce(0, +) / Double(context.count)
             let shift = (bpm - base) / spread
+            let excursion = (bpm - local) / max(2, spread * 0.5)
+            let elevated = shift >= 0.4 || (shift >= 0 && excursion >= 0.5)
+            let low = shift <= -0.4 || (shift <= 0 && excursion <= -0.5)
             let warm = temperature[i].map { $0 > typicalTemp + 0.1 } ?? false
             // Independent cues must agree. Motion can mark a wake bout, but
             // quiet, elevated HR alone cannot distinguish REM from wake.
-            if movement[i] >= 12 || activity >= 20 || (activity >= 8 && shift >= 0.5) {
+            if movement[i] >= 12 || activity >= 20 || (activity >= 8 && elevated) {
                 codes[i] = 4
-            } else if activity <= 2 && shift <= -0.45 && range <= max(2, spread * 0.5)
+            } else if activity <= 2 && low && range <= max(2, spread * 0.5)
                         && (hrvNow >= typicalHRV || warm) {
                 codes[i] = 1
-            } else if activity <= 4 && shift >= 0.4
-                        && (range >= max(2, spread * 0.6) || hrvNow < typicalHRV * 0.85) {
+            } else if activity <= 4 && elevated
+                        && (range >= max(2, spread * 0.3) || hrvNow < typicalHRV * 0.85) {
                 codes[i] = 3
             } else {
                 codes[i] = 2
@@ -102,6 +117,10 @@ struct SleepTimeline {
     let blocks: [Block]
     let seconds: [Double]
     var asleep: Double { seconds[1] + seconds[2] + seconds[3] }
+    var estimatedEfficiency: Double? {
+        guard estimated && complete else { return nil }
+        return (100 * asleep / duration).rounded()
+    }
 
     func percent(_ code: Int) -> Int? {
         guard complete, (1...3).contains(code), asleep > 0 else { return nil }
@@ -121,9 +140,12 @@ struct SleepTimeline {
         if night.hasHypnogram {
             stages = night.analysisStages
             // Older summaries may contain only a downsampled series.
-            let native = abs(Double(stages.count) * 30 - span) < 31
+            let native = night.stages_full != nil || abs(Double(stages.count) * 30 - span) < 31
             step = native ? 30 : span / Double(stages.count)
-            offset = native && abs(anchor) < 30 ? anchor : 0
+            // A full-night multi-period grid already includes any leading
+            // periods. Its main-period anchor can be much later than bedtime.
+            let fullGrid = abs(Double(stages.count) * 30 - span) < 31
+            offset = native && (!fullGrid || abs(anchor) < 30) ? anchor : 0
         } else if let five = night.stages_5min, !five.isEmpty {
             stages = five
             step = 300
@@ -167,7 +189,7 @@ struct SleepTimeline {
         }
         seconds = totals
         blocks = result
-        complete = (!recorded || night.staging_complete != false)
+        complete = (!recorded || night.staging_complete != false) && edge(0) == 0
             && stages.allSatisfy { (1...4).contains($0) }
             && span - totals.reduce(0, +) < 31
     }
@@ -311,11 +333,15 @@ struct SleepStageCard: View {
         .background {
             GeometryReader { proxy in
                 let w = proxy.size.width
-                let ticks = hourTicks(win)
-                let skip = max(1, Int(ceil(CGFloat(ticks.count) * tickWidth / max(1, w))))
+                let ticks = hourTicks(win).filter {
+                    let x = w * CGFloat($0 - win.a) / CGFloat(win.span)
+                    return min(x, w - x) > tickWidth * 1.9
+                }
+                let hourWidth = w * 60 / CGFloat(win.span)
+                let skip = max(1, Int(ceil(tickWidth / max(1, hourWidth))))
                 ForEach(ticks.indices.filter { $0.isMultiple(of: skip) }, id: \.self) { i in
                     let x = w * CGFloat(ticks[i] - win.a) / CGFloat(win.span)
-                    if min(x, w - x) > tickWidth * 1.95 && !type.isAccessibilitySize {
+                    if !type.isAccessibilitySize {
                         Text(time(ticks[i], hourOnly: true))
                             .font(.caption2).foregroundStyle(.secondary)
                             .position(x: x, y: proxy.size.height / 2)
@@ -328,6 +354,7 @@ struct SleepStageCard: View {
 
     private func endpoint(_ minutes: Int) -> some View {
         Text(time(minutes)).font(.caption.weight(.semibold))
+            .lineLimit(1).minimumScaleFactor(0.75)
             .padding(.horizontal, 5).frame(minHeight: axisHeight)
             .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
     }

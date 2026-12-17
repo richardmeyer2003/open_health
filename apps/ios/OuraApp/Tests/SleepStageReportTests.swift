@@ -34,12 +34,42 @@ final class SleepStageReportTests: XCTestCase {
         let samples = stride(from: 0, through: 7 * 3600, by: 300).map { Double(row.start_unix!) + Double($0) }
         row.series_t = NightTimedSeries(hr: samples.map { [$0, 60] }, hrv: samples.map { [$0, 40] },
                                         motion: [[samples[0], 0]])
-        let flat = try XCTUnwrap(Sleep.estimatedStagesForReport(night: row))
-        XCTAssertFalse(flat.contains(3) || flat.contains(1))
+        XCTAssertNil(Sleep.estimatedStagesForReport(night: row))
+        row.series_t?.hrv[4][1] = 42
         row.series_t?.motion = [[samples[25], 24]]
         let active = try XCTUnwrap(Sleep.estimatedStagesForReport(night: row))
         XCTAssertEqual(active[250], 4)
         XCTAssertEqual(active[270], 2)
+        XCTAssertFalse(active.contains(3) || active.contains(1))
+    }
+
+    func testPartialRecordingIsNotStretchedToFillBedtime() throws {
+        var row = NightRow(start_unix: 1000, end_unix: 4600)
+        row.stages_full = Array(repeating: 3, count: 40)
+        row.stages_t0_unix = 1600
+        row.staging_source = "ring"
+        let chart = try XCTUnwrap(SleepTimeline(night: row))
+        XCTAssertFalse(chart.complete)
+        XCTAssertEqual(chart.blocks.first?.start, 600)
+        XCTAssertEqual(chart.blocks.last?.end, 1800)
+        XCTAssertEqual(chart.asleep, 1200)
+        XCTAssertNil(chart.percent(3))
+    }
+
+    func testFiveMinuteOnlyRecordingWinsAndFullGridIsNotShiftedTwice() throws {
+        var row = night()
+        row.stages_5min = [1, 3]
+        row.stages_t0_unix = Double(row.start_unix!) + 600
+        let partial = try XCTUnwrap(SleepTimeline(night: row))
+        XCTAssertEqual(partial.blocks.map(\.start), [600, 900])
+        XCTAssertFalse(partial.estimated)
+        XCTAssertNil(partial.estimatedEfficiency)
+        row.stages_full = Array(repeating: 2, count: 840)
+        row.staging_source = "nssa"
+        let full = try XCTUnwrap(SleepTimeline(night: row))
+        XCTAssertEqual(full.blocks.first?.start, 0)
+        XCTAssertTrue(full.complete)
+        XCTAssertEqual(full.seconds[2], row.durationS)
     }
 
     func testEstimateFollowsMeasuredChangesWithoutAStageQuota() throws {

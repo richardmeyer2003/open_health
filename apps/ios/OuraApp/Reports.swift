@@ -1513,10 +1513,11 @@ struct SleepReport: View {
     var body: some View {
         if let n = s.night(forDay: day) {
             let timeline = SleepTimeline(night: n)
-            let metrics = n.stagingComplete ? Sleep.metrics(n.analysisStages, inBedS: n.durationS) : nil
-            let estimated = timeline?.estimated == true && timeline?.complete == true
-            let asleep = metrics.map { $0.asleepMin } ?? (estimated ? timeline.map { $0.asleep / 60 } : nil)
-            let efficiency = n.efficiency ?? (estimated ? timeline.map { (100 * $0.asleep / $0.duration).rounded() } : nil)
+            let complete = timeline?.complete == true
+            let metrics = complete && n.stagingComplete ? Sleep.metrics(n.analysisStages, inBedS: n.durationS) : nil
+            let estimated = timeline?.estimated == true && complete
+            let asleep = complete ? timeline.map { $0.asleep / 60 } : nil
+            let efficiency = timeline?.complete == false ? nil : (n.efficiency ?? timeline?.estimatedEfficiency)
 
             MetricGrid {
                 Readout(value: n.in_bed_h.map { String(format: "%.1f hours", $0) } ?? "–", caption: "Time in bed")
@@ -1569,7 +1570,7 @@ struct SleepReport: View {
                     autonomicGrid(auto)
                 }
 
-                if n.stagingComplete {
+                if complete && n.stagingComplete {
                     Rule("Sleep summary")
                     interpretation(n, metrics)
                 }

@@ -275,7 +275,7 @@ enum Sleep {
         return Int(Double(stages.filter { (1...3).contains($0) }.count) * epochS)
     }
 
-    private static func percentile(_ values: [Double], _ q: Double) -> Double {
+    static func percentile(_ values: [Double], _ q: Double) -> Double {
         guard !values.isEmpty else { return 0 }
         let sorted = values.sorted()
         let pos = min(max(q, 0), 1) * Double(sorted.count - 1)
@@ -602,35 +602,6 @@ enum Sleep {
         return smooth(refined, 5)
     }
 
-    /// A report-only estimate from the shared signal fallback. Leave epochs
-    /// without nearby measured HR and HRV blank, and keep estimates out of saved
-    /// sleep metrics and exports.
-    static func estimatedStagesForReport(night: NightRow) -> [Int]? {
-        guard !night.hasHypnogram, let timed = night.series_t,
-              let start = night.start_unix, let end = night.end_unix,
-              let hr = timedSamples(timed.hr, startUnix: start, endUnix: end)?.filter({ $0.value > 0 }),
-              let hrv = timedSamples(timed.hrv, startUnix: start, endUnix: end)?.filter({ $0.value > 0 }),
-              Set(hr.map(\.unix)).count >= 12, Set(hrv.map(\.unix)).count >= 6,
-              let motion = timedSamples(timed.motion, startUnix: start, endUnix: end),
-              motion.contains(where: { $0.value >= 0 }),
-              let stages = estimateStages(night: night) else { return nil }
-
-        func coverage(_ samples: [TimedSample]) -> [ClosedRange<Double>] {
-            contiguousSegments(samples.sorted { $0.unix < $1.unix }).compactMap { segment in
-                guard let first = segment.first, let last = segment.last, last.unix > first.unix else { return nil }
-                let margin = laneGapSeconds / 2
-                return (first.unix - margin)...(last.unix + margin)
-            }
-        }
-        let hrCoverage = coverage(hr), hrvCoverage = coverage(hrv)
-        let step = (Double(end) - Double(start)) / Double(stages.count)
-        let supportedStages = stages.enumerated().map { index, stage in
-            let center = Double(start) + (Double(index) + 0.5) * step
-            return hrCoverage.contains { $0.contains(center) } && hrvCoverage.contains { $0.contains(center) } ? stage : 0
-        }
-        let supportedSeconds = Double(supportedStages.filter { $0 != 0 }.count) * step
-        return supportedSeconds >= 3600 ? supportedStages : nil
-    }
 }
 
 extension Summary {
@@ -747,17 +718,15 @@ struct Readout: View {
     }
 }
 
-// ── the polysomnograph: hypnogram + aligned signal lanes + a touch scrubber ──
+// Overnight signal lanes with a shared touch scrubber.
 struct Polysomnograph: View {
     let night: NightRow
-    var estimatedStages: [Int]? = nil
     @State private var cursorF: Double? = nil
     @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 96
-    @ScaledMetric(relativeTo: .caption) private var hypH: CGFloat = 104
     @ScaledMetric(relativeTo: .caption) private var laneH: CGFloat = 56
     private let axisH: CGFloat = 18
 
-    private struct Lane { let label: String; let unit: String; let signal: SignalLane?; let stages: [Int]?; var stageSpan: [Double]? = nil }
+    private struct Lane { let label: String; let unit: String; let signal: SignalLane }
     private struct SignalLane {
         let v: [Double]
         let color: Color
@@ -770,18 +739,6 @@ struct Polysomnograph: View {
 
     private var lanes: [Lane] {
         var out: [Lane] = []
-        // The official app's main chart: 5-minute blocks laid from the first NSSA epoch.
-        if let st5 = night.stages_5min, !st5.isEmpty, let s0 = night.start_unix, let e0 = night.end_unix, e0 > s0 {
-            let t0 = night.stages_t0_unix ?? Double(s0)
-            let span = Double(e0 - s0)
-            let a = (t0 - Double(s0)) / span, b = (t0 + Double(st5.count) * 300 - Double(s0)) / span
-            out.append(Lane(label: "Sleep stages, 5-minute blocks", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
-        }
-        if night.hasHypnogram {
-            out.append(Lane(label: "Sleep stages", unit: "", signal: nil, stages: night.analysisStages))
-        } else if let estimatedStages {
-            out.append(Lane(label: "Estimated stages", unit: "", signal: nil, stages: estimatedStages, stageSpan: [0, 1]))
-        }
         func sig(_ label: String, _ unit: String, _ v: [Double]?, _ color: Color,
                  _ dp: Int = 0, span: [Double]? = nil, times: [Double]? = nil,
                  rawTimed: [[Double]]? = nil, displayValue: @escaping (Double) -> Double = { $0 }) {
@@ -790,14 +747,14 @@ struct Polysomnograph: View {
                 let coverage = [timed.first!.fraction, timed.last!.fraction]
                 out.append(Lane(label: label, unit: unit,
                                 signal: SignalLane(v: timed.map(\.value), color: color, dp: dp,
-                                                   span: coverage, timed: timed, displayValue: displayValue), stages: nil))
+                                                   span: coverage, timed: timed, displayValue: displayValue)))
                 return
             }
             guard let v, v.count > 1 else { return }
             let coverage = span.flatMap { $0.count == 2 ? $0 : nil } ?? [0, 1]
             out.append(Lane(label: label, unit: unit,
                             signal: SignalLane(v: v, color: color, dp: dp,
-                                               span: coverage, times: times, displayValue: displayValue), stages: nil))
+                                               span: coverage, times: times, displayValue: displayValue)))
         }
         let s = night.series
         let st = night.series_t
@@ -820,7 +777,7 @@ struct Polysomnograph: View {
     var body: some View {
         let win = nightWindow(night)
         let lanes = self.lanes
-        let totalH = lanes.reduce(0) { $0 + ($1.stages != nil ? hypH : laneH) }
+        let totalH = CGFloat(lanes.count) * laneH
             + CGFloat(max(0, lanes.count - 1)) * 0.5 + axisH
         GeometryReader { geo in
             let gutterW = min(labelWidth, geo.size.width * 0.42)
@@ -856,33 +813,17 @@ struct Polysomnograph: View {
 
     private func laneRow(_ lane: Lane, gutterW: CGFloat, plotW: CGFloat,
                          window: (a: Int, b: Int, span: Int)) -> some View {
-        let h = lane.stages != nil ? hypH : laneH
+        let s = lane.signal
         return HStack(spacing: 0) {
-            Group {
-                if lane.stages != nil {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach([4, 3, 2, 1], id: \.self) { stage in
-                            Text(stageName(stage))
-                                .font(.caption)
-                                .foregroundStyle(cursorF != nil && gutterValue(lane) == stageName(stage) ? Obs.ink : Obs.ink2)
-                                .frame(maxHeight: .infinity)
-                        }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(lane.label).font(.caption).foregroundStyle(Obs.ink2)
-                        Text(gutterValue(lane)).font(.caption.weight(.semibold)).monospacedDigit()
-                    }
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(lane.label).font(.caption).foregroundStyle(Obs.ink2)
+                Text(gutterValue(lane)).font(.caption.weight(.semibold)).monospacedDigit()
             }
             .frame(width: gutterW, alignment: .leading)
-            Group {
-                if let st = lane.stages { HypnoCanvas(stages: st, span: lane.stageSpan) }
-                else if let s = lane.signal { SignalCanvas(v: s.v, color: s.color, span: s.span, times: s.times, timed: s.timed) }
-            }
-            .frame(width: plotW, height: h)
+            SignalCanvas(v: s.v, color: s.color, span: s.span, times: s.times, timed: s.timed)
+                .frame(width: plotW, height: laneH)
         }
-        .frame(height: h)
+        .frame(height: laneH)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(lane.label)
         .accessibilityValue(spokenValue(lane, window: window))
@@ -902,23 +843,11 @@ struct Polysomnograph: View {
         if let cursorF {
             return "\(clockAt(window, cursorF)), \(value == "–" || value == "—" ? "No reading" : value)"
         }
-        if lane.stages != nil { return "Awake, REM, light and deep over time" }
         return "Average \(value)"
     }
 
     private func gutterValue(_ lane: Lane) -> String {
-        if let st = lane.stages, let sp = lane.stageSpan {
-            guard let f = cursorF else { return "" }
-            guard f >= sp[0], f < sp[1] else { return "—" }
-            let local = (f - sp[0]) / max(1e-9, sp[1] - sp[0])
-            return stageName(st[min(st.count - 1, max(0, Int(local * Double(st.count))))])
-        }
-        if let st = lane.stages {
-            guard let f = cursorF else { return "" }
-            let code = st[min(st.count - 1, max(0, Int(f * Double(st.count - 1))))]
-            return stageName(code)
-        }
-        guard let s = lane.signal else { return "" }
+        let s = lane.signal
         let fmt = { (x: Double) in
             let value = s.displayValue(x)
             return s.dp > 0 ? String(format: "%.\(s.dp)f", value) : String(Int(value.rounded()))
@@ -958,46 +887,6 @@ struct Polysomnograph: View {
             }.frame(width: plotW, height: axisH)
         }
         .frame(height: axisH)
-    }
-}
-
-// stepped clinical hypnogram: y = stage level (Awake top → Deep bottom), colored runs.
-private struct HypnoCanvas: View {
-    let stages: [Int]
-    /// When set, the stages are blocks spanning [span0, span1] of the night (edge mapping).
-    var span: [Double]? = nil
-    var body: some View {
-        Canvas { ctx, size in
-            let n = stages.count
-            guard n > (span == nil ? 1 : 0) else { return }
-            let padT: CGFloat = 8, plotH = size.height - 16
-            let lvl = { (c: Int) -> CGFloat in switch c { case 1: return 3; case 2: return 2; case 3: return 1; default: return 0 } }
-            let yOf = { (l: CGFloat) in padT + l / 3 * plotH }
-            let xOf = { (i: Int) -> CGFloat in
-                if let sp = span { return size.width * CGFloat(sp[0] + (sp[1] - sp[0]) * Double(i) / Double(n)) }
-                return size.width * CGFloat(i) / CGFloat(n - 1)
-            }
-            for l in 0..<4 {
-                let y = yOf(CGFloat(l))
-                ctx.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: size.width, y: y)) },
-                           with: .color(Obs.trace.opacity(0.25)), lineWidth: 0.5)
-            }
-            var i = 0; var prev: CGFloat? = nil
-            while i < n {
-                let code = stages[i]
-                if code == 0 { prev = nil; i += 1; continue }
-                var j = i
-                while j < n, stages[j] == code { j += 1 }
-                let x1 = xOf(i), x2 = xOf(span == nil ? min(j, n - 1) : j), y = yOf(lvl(code))
-                if let p = prev {
-                    ctx.stroke(Path { $0.move(to: CGPoint(x: x1, y: p)); $0.addLine(to: CGPoint(x: x1, y: y)) },
-                               with: .color(Obs.trace.opacity(0.6)), lineWidth: 0.8)
-                }
-                ctx.stroke(Path { $0.move(to: CGPoint(x: x1, y: y)); $0.addLine(to: CGPoint(x: x2, y: y)) },
-                           with: .color(Obs.stage(code)), lineWidth: 2.2)
-                prev = y; i = j
-            }
-        }
     }
 }
 
@@ -1076,25 +965,9 @@ private struct SignalCanvas: View {
     }
 }
 
-// stage-proportion bar (Deep/Light/REM/Awake)
-private struct StageBar: View {
-    let n: NightRow
-    var body: some View {
-        GeometryReader { geo in
-            HStack(spacing: 0) {
-                ForEach([(1, n.deep_pct), (2, n.light_pct), (3, n.rem_pct), (4, n.wake_pct)], id: \.0) { code, pct in
-                    Rectangle().fill(Obs.stage(code)).frame(width: geo.size.width * CGFloat((pct ?? 0) / 100))
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .frame(height: 10).clipShape(RoundedRectangle(cornerRadius: 3))
-    }
-}
-
 // ── time helpers ─────────────────────────────────────────────────────────────
 private func hm2min(_ s: String?) -> Int { let p = (s ?? "0:0").split(separator: ":").map { Int($0) ?? 0 }; return (p.first ?? 0) * 60 + (p.count > 1 ? p[1] : 0) }
-private func nightWindow(_ n: NightRow) -> (a: Int, b: Int, span: Int) {
+func nightWindow(_ n: NightRow) -> (a: Int, b: Int, span: Int) {
     let a = hm2min(n.start); var b = hm2min(n.end); if b <= a { b += 1440 }
     return (a, b, max(1, b - a))
 }
@@ -1102,14 +975,14 @@ private func clockAt(_ win: (a: Int, b: Int, span: Int), _ f: Double) -> String 
     let t = (win.a + Int((Double(win.span) * f).rounded())) % 1440
     return String(format: "%02d:%02d", t / 60, t % 60)
 }
-private func hourTicks(_ win: (a: Int, b: Int, span: Int)) -> [Int] {
+func hourTicks(_ win: (a: Int, b: Int, span: Int)) -> [Int] {
     var t = ((win.a + 59) / 60) * 60; var out: [Int] = []
     while t <= win.b { out.append(t); t += 60 }
     return out
 }
-private func stageName(_ c: Int) -> String { switch c { case 1: return "Deep"; case 2: return "Light"; case 3: return "REM"; case 4: return "Awake"; default: return "No data" } }
+func stageName(_ c: Int) -> String { switch c { case 1: return "Deep"; case 2: return "Light"; case 3: return "REM"; case 4: return "Awake"; default: return "No data" } }
 
-private func debtDuration(_ minutes: Double) -> String {
+func debtDuration(_ minutes: Double) -> String {
     let m = max(0, Int(minutes.rounded()))
     return m >= 60 ? "\(m / 60)h \(m % 60)m" : "\(m)m"
 }
@@ -1639,13 +1512,16 @@ struct SleepReport: View {
 
     var body: some View {
         if let n = s.night(forDay: day) {
-            let metrics = (n.hypnogram.flatMap { st in Sleep.metrics(Sleep.isOuraStaging(n.staging_source) ? st : Sleep.smooth(st, 5), inBedS: n.durationS) })
-            let asleepH = metrics.map { $0.asleepMin / 60 }
+            let timeline = SleepTimeline(night: n)
+            let metrics = n.stagingComplete ? Sleep.metrics(n.analysisStages, inBedS: n.durationS) : nil
+            let estimated = timeline?.estimated == true && timeline?.complete == true
+            let asleep = metrics.map { $0.asleepMin } ?? (estimated ? timeline.map { $0.asleep / 60 } : nil)
+            let efficiency = n.efficiency ?? (estimated ? timeline.map { (100 * $0.asleep / $0.duration).rounded() } : nil)
 
             MetricGrid {
                 Readout(value: n.in_bed_h.map { String(format: "%.1f hours", $0) } ?? "–", caption: "Time in bed")
-                Readout(value: asleepH.map { String(format: "%.1f hours", $0) } ?? "–", caption: "Time asleep")
-                Readout(value: n.efficiency.map { "\(Int($0))%" } ?? "–", caption: "Sleep efficiency")
+                Readout(value: asleep.map(debtDuration) ?? "–", caption: estimated ? "Est. time asleep" : "Time asleep")
+                Readout(value: efficiency.map { "\(Int($0))%" } ?? "–", caption: estimated ? "Est. efficiency" : "Sleep efficiency")
                 Button {
                     bedtimeDate = Self.dateFromHM(n.start)
                     wakeupDate = Self.dateFromHM(n.end)
@@ -1671,23 +1547,19 @@ struct SleepReport: View {
                 SleepScoreCard(score: score, breathRate: n.breath_rate)
             }
 
-            if n.hasHypnogram {
-                if !n.stagingComplete && n.hasHypnogram {
-                    Text("Incomplete sleep analysis. Gaps mean no data, not awake time; sleep metrics are withheld.")
-                        .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                }
-                Rule("Sleep stages & signals")
-                stageLegend
-                Polysomnograph(night: n)
-                    .obsCard(padding: 12)
+            if let timeline {
+                Rule(timeline.estimated ? "Estimated sleep stages" : "Sleep stages")
+                SleepStageCard(night: n, timeline: timeline)
+            } else {
+                Text("Not enough overnight data is available to show sleep stages.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if hasAnySeries(n) {
+                Rule("Overnight signals")
+                Polysomnograph(night: n).obsCard(padding: 12)
+            }
 
-                Rule("Sleep stages")
-                StageBar(n: n)
-                MetricGrid {
-                    ForEach([("Deep", n.deep_pct), ("Light", n.light_pct), ("REM", n.rem_pct), ("Awake", n.wake_pct)], id: \.0) { name, pct in
-                        Readout(value: pct.map { "\(Int($0))%" } ?? "–", caption: name)
-                    }
-                }
+            if n.hasHypnogram {
                 if let m = metrics { clinicalGrid(m) }
 
                 let auto = Sleep.autonomic(night: n,
@@ -1697,23 +1569,10 @@ struct SleepReport: View {
                     autonomicGrid(auto)
                 }
 
-                Rule("Sleep summary")
-                if n.stagingComplete { interpretation(n, metrics) }
-            } else if let estimatedStages = Sleep.estimatedStagesForReport(night: n) {
-                Rule("Estimated sleep stages")
-                stageLegend
-                Polysomnograph(night: n, estimatedStages: estimatedStages)
-                    .obsCard(padding: 12)
-                Text("Estimated from ring heart rate, HRV, and motion. Gaps indicate missing readings.")
-                    .font(Obs.mono(12)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
-            } else {
-                if hasAnySeries(n) {
-                    Rule("overnight signals")
-                    Polysomnograph(night: n)
-                        .obsCard(padding: 12)
+                if n.stagingComplete {
+                    Rule("Sleep summary")
+                    interpretation(n, metrics)
                 }
-                Text("Not enough overnight data is available to show sleep stages.")
-                    .font(Obs.mono(12)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
             }
         } else {
             Text("No sleep recorded for this night.").font(Obs.mono(13)).foregroundStyle(Obs.ink2)
@@ -1755,21 +1614,6 @@ struct SleepReport: View {
         }
         .disabled(savingBedtime)
         .obsCard()
-    }
-
-    private var stageLegend: some View {
-        MetricGrid {
-            ForEach([(4, "Awake"), (3, "REM"), (2, "Light"), (1, "Deep")], id: \.0) { code, name in
-                Label {
-                    Text(name)
-                } icon: {
-                    RoundedRectangle(cornerRadius: 2).fill(Obs.stage(code))
-                        .frame(width: 10, height: 10).accessibilityHidden(true)
-                }
-                .font(.subheadline)
-            }
-        }
-        .accessibilityLabel("Sleep stage legend")
     }
 
     private func hasAnySeries(_ n: NightRow) -> Bool {

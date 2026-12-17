@@ -66,7 +66,8 @@ capture() {
     shift
     xcrun simctl terminate "$simulator" "$bundle_id" 2>/dev/null || true
     xcrun simctl launch "$simulator" "$bundle_id" -uiReview "$@"
-    sleep 3
+    # Wait for a cold SwiftUI launch and the navigation transition on Intel CI.
+    sleep 12
     xcrun simctl io "$simulator" screenshot "$out/$name.png"
 }
 
@@ -84,3 +85,20 @@ if ! xcrun simctl ui "$simulator" content_size accessibility-medium; then
 fi
 capture "overview-large-text"
 capture "sleep-large-text" -openDay "$day"
+
+# Review the same route without any saved stages, as on a model-free install.
+xcrun simctl terminate "$simulator" "$bundle_id" 2>/dev/null || true
+python3 - "$container" <<'PY'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1]) / "Library" / "Application Support" / "summary-cache.json"
+data = json.loads(path.read_text())
+night = data["nights"][0]
+for key in ("stages_full", "staging_source", "staging_complete", "efficiency",
+            "deep_pct", "light_pct", "rem_pct", "wake_pct"):
+    night.pop(key, None)
+path.write_text(json.dumps(data))
+PY
+xcrun simctl ui "$simulator" content_size large
+xcrun simctl ui "$simulator" appearance dark
+capture "sleep-estimated" -openDay "$day"

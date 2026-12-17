@@ -46,8 +46,15 @@ enum Obs {
     static let light = adaptive(light: 0x6da7ec, dark: 0x9ec5f4)
     static let rem = adaptive(light: 0x1baf7a, dark: 0x2ec48c)
     static let wake = adaptive(light: 0xeda100, dark: 0xeda100)
+    private static let stagePalette: [Color] = [
+        .clear,
+        adaptive(light: 0x244b84, dark: 0x406aa7),
+        adaptive(light: 0x327fba, dark: 0x5098cc),
+        adaptive(light: 0x5cb9e6, dark: 0x75d1ff),
+        adaptive(light: 0x555f70, dark: 0xf5f6f8)
+    ]
     static func stage(_ s: Int) -> Color {
-        switch s { case 1: return deep; case 2: return light; case 3: return rem; default: return wake }
+        stagePalette.indices.contains(s) ? stagePalette[s] : .clear
     }
 
     /// Color a delta only when it is large enough to be worth noticing.
